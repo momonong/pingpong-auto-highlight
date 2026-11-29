@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f5f6f2" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="hc-root-path" content="__HC_ROOT_PATH__" />
+    <title data-i18n="experiment.documentTitle">HighlightCraft — V3 桌球實驗回看</title>
+    <link rel="icon" href="__HC_ROOT_PATH__/static/brand.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/styles.css?v=1.7.0" />
+    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/experiment/experiment.css?v=1.7.0" />
+    <script src="__HC_ROOT_PATH__/static/paths.js"></script>
+    <script src="__HC_ROOT_PATH__/static/i18n.js?v=1.7.0"></script>
+    <script src="__HC_ROOT_PATH__/static/experiment/experiment.js?v=1.7.0" defer></script>
+  </head>
+  <body>
+    <header class="topbar experiment-bar">
+      <a class="brand" href="__HC_ROOT_PATH__/" aria-label="HighlightCraft 首頁" data-i18n-aria-label="brand.home">
+        <img class="brand-mark" src="__HC_ROOT_PATH__/static/brand.svg" width="34" height="34" alt="" />
+        <b>HighlightCraft</b>
+      </a>
+      <div class="topbar-actions">
+        <a class="button experiment-back" href="__HC_ROOT_PATH__/" data-i18n="experiment.workspace">回剪輯工作區</a>
+        <button id="languageToggle" class="language-switch" type="button" role="switch" aria-checked="false" aria-label="中文介面">
+          <span class="language-option language-option-zh" lang="zh-Hant">中</span>
+          <span class="language-option language-option-en" lang="en">EN</span>
+        </button>
+        <button id="experimentLogout" class="logout-button" type="button" data-i18n="nav.logout" hidden>登出</button>
+      </div>
+    </header>
+    <main class="experiment">
+      <div class="experiment-heading">
+        <div>
+          <h1 id="experimentTitle" data-i18n="experiment.pageTitle">V3 桌球實驗回看</h1>
+          <p data-i18n="experiment.lead">看整支集錦，再對照高分、淘汰與漏抓片段的判定依據。</p>
+        </div>
+        <button id="playReel" type="button" class="primary" hidden>
+          <span class="play-glyph" aria-hidden="true"></span>
+          <span data-i18n="experiment.playReel">播放 V3 集錦</span>
+        </button>
+      </div>
+
+      <section id="reviewState" class="review-state" aria-labelledby="reviewStateTitle">
+        <h2 id="reviewStateTitle" role="status" data-i18n="experiment.loading">正在讀取實驗資料…</h2>
+        <p id="reviewStateDetail" hidden></p>
+        <div class="state-actions">
+          <a id="experimentSignIn" class="button primary" href="__HC_ROOT_PATH__/?next=experiment" data-i18n="experiment.signIn" hidden>前往工作區登入</a>
+          <button id="retryReview" type="button" data-i18n="experiment.retry" hidden>重新讀取</button>
+        </div>
+        <noscript><p>請啟用 JavaScript 以讀取實驗資料與影片。 Enable JavaScript to load this review and its videos.</p></noscript>
+      </section>
+
+      <div id="experimentReview" hidden>
+        <div class="watch-grid">
+          <section class="review-panel watch-panel" aria-labelledby="watchTitle">
+            <div class="review-heading watch-heading">
+              <div class="now-playing">
+                <p id="watchGroup" class="media-group" hidden></p>
+                <h2 id="watchTitle" tabindex="-1" data-i18n="experiment.reel">V3 原速集錦</h2>
+              </div>
+              <span id="watchDuration" class="duration"></span>
+            </div>
+
+            <div class="video-stage">
+              <video id="experimentVideo" controls controlslist="nodownload noremoteplayback noplaybackrate" disablepictureinpicture preload="metadata" playsinline aria-labelledby="watchTitle"></video>
+              <p id="mediaMessage" class="media-message" role="status" hidden></p>
+            </div>
+
+            <div id="reelContext" class="reel-context">
+              <p id="reelIntro" data-i18n="experiment.reelDescription">原速播放。可在回看樣本切換片段，查看各段的來源時間與模型判定依據。</p>
+              <div id="reelChapters" hidden>
+                <div class="chapter-select">
+                  <label for="reelChapterSelect" data-i18n="experiment.chapters">集錦段落</label>
+                  <select id="reelChapterSelect"></select>
+                </div>
+                <div id="chapterEvidence" class="chapter-evidence" hidden>
+                  <p id="chapterInfo"></p>
+                  <p id="chapterReason" dir="auto"></p>
+                </div>
+              </div>
+            </div>
+
+            <div id="clipContext" class="clip-context" hidden>
+              <div class="clip-evidence">
+                <h3 data-i18n="experiment.reason">判定依據</h3>
+                <p id="clipReason" dir="auto"></p>
+                <p id="clipRule" class="clip-rule"></p>
+              </div>
+              <dl id="clipDetails" class="clip-details"></dl>
+            </div>
+            <a id="backToClips" href="#clipsHeading" class="button clips-return" data-i18n="experiment.returnClips" hidden>回樣本清單</a>
+          </section>
+
+          <section class="review-panel clip-panel" aria-labelledby="clipsHeading">
+            <div class="review-heading">
+              <h2 id="clipsHeading" tabindex="-1" data-i18n="experiment.clips">回看樣本</h2>
+              <p id="clipCount" class="clip-count" role="status"></p>
+            </div>
+            <div id="clipFilters" class="clip-filters" role="group" aria-label="篩選樣本" data-i18n-aria-label="experiment.filter"></div>
+            <div class="clip-mobile-filter">
+              <label for="clipFilterSelect" data-i18n="experiment.filter">篩選樣本</label>
+              <select id="clipFilterSelect"></select>
+            </div>
+            <p id="emptyClips" class="empty-clips" data-i18n="experiment.noClips" hidden>這組目前沒有可回看的片段。</p>
+            <ul id="clipList" class="clip-list"></ul>
+          </section>
+        </div>
+
+        <section class="experiment-summary" aria-labelledby="summaryTitle">
+          <h2 id="summaryTitle" data-i18n="experiment.summary">實驗覆蓋與標註</h2>
+          <div class="summary-grid">
+            <div class="review-panel summary-panel">
+              <h3 data-i18n="experiment.coverage">本輪規模</h3>
+              <dl id="coverageMetrics" class="metrics"></dl>
+            </div>
+            <div class="review-panel summary-panel">
+              <h3 data-i18n="experiment.blindCoverage">全片盲抽</h3>
+              <dl id="blindMetrics" class="metrics"></dl>
+              <p class="summary-note" data-i18n="experiment.missNote">漏抓時點落在候選窗外，且兩級模型都判定該時點正在對打。</p>
+            </div>
+            <div class="review-panel summary-panel">
+              <h3 data-i18n="experiment.model">模型進度</h3>
+              <p id="modelStatus" class="model-status"></p>
+              <dl id="modelMetrics" class="metrics"></dl>
+              <p id="modelDescription" class="summary-note" dir="auto"></p>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

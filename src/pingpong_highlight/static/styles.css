@@ -161,7 +161,7 @@ input::placeholder { color: var(--muted); }
 .shell { display: grid; grid-template-columns: 182px minmax(0, 1fr); gap: 32px; padding-block: 26px 48px; }
 .workspace-rail { position: sticky; align-self: start; top: 16px; }
 .workspace-nav { display: grid; gap: 4px; }
-.workspace-nav button, .rail-utility > button {
+.workspace-nav :is(button, a), .rail-utility > button {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -171,6 +171,8 @@ input::placeholder { color: var(--muted); }
   background: transparent;
   border-color: transparent;
 }
+.workspace-nav a { min-height: 44px; text-decoration: none; }
+.workspace-nav a:hover { background: var(--soft); }
 .workspace-nav button[aria-pressed="true"] { background: #e4ebe2; color: var(--ink); }
 .workspace-nav svg { width: 17px; height: 17px; }
 .rail-utility { display: grid; gap: 10px; margin-top: 17px; padding-top: 14px; border-top: 1px solid var(--line); }
@@ -379,7 +381,7 @@ kbd { padding: 2px 3px; border: 1px solid var(--line); border-radius: 4px; backg
   .shell { grid-template-columns: minmax(0,1fr); gap: 12px; padding-top: 12px; }
   .workspace-rail { position: static; display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
   .workspace-nav { display: flex; flex-wrap: wrap; }
-  .workspace-nav button { width: auto; }
+  .workspace-nav :is(button, a) { width: auto; }
   .rail-utility { display: flex; gap: 5px 10px; align-items: center; flex-wrap: wrap; margin: 0; padding: 0; border: 0; }
   .rail-utility > button { width: auto; }
   .rail-utility .mobile-release { margin: 0; }
@@ -417,7 +419,7 @@ kbd { padding: 2px 3px; border: 1px solid var(--line); border-radius: 4px; backg
   .library-filters { gap: 0; }
   .library-filters button { padding-inline: 8px; }
   .workspace-rail { gap: 3px; }
-  .rail-utility > button, .workspace-nav button { padding-inline: 6px; }
+  .rail-utility > button, .workspace-nav :is(button, a) { padding-inline: 6px; }
   .rail-utility .mobile-release small { display: none; }
   #jobList .job { grid-template-columns: minmax(0, 1fr); }
   .job-reel { justify-content: start; }
