@@ -1,5 +1,6 @@
 package me.momonong.highlightcraft
 
+import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import java.io.File
@@ -165,23 +166,45 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         destination: File,
         cancellation: ApiCancellation? = null,
         onProgress: (Long, Long?) -> Unit = { _, _ -> },
+    ) = downloadHighlights(session, jobId, listOf(filename), destination, cancellation, onProgress)
+
+    internal fun downloadHighlights(
+        session: CraftSession,
+        jobId: String,
+        filenames: List<String>,
+        destination: File,
+        cancellation: ApiCancellation? = null,
+        onProgress: (Long, Long?) -> Unit = { _, _ -> },
     ) {
-        require(API_ENTITY_ID.matches(jobId) && PREVIEW_NAME.matches(filename)) { "影片檔名或工作編號無效。" }
-        val job = request("/api/jobs/$jobId", 200, session = session, cancellation = cancellation) { it.payload() }
-        if (job.text("user_id") != session.userId || job.text("id") != jobId || job.videos().none { it.filename == filename }) {
+        require(API_ENTITY_ID.matches(jobId) && filenames.isNotEmpty() &&
+            filenames.all(PREVIEW_NAME::matches) && filenames.distinct().size == filenames.size) {
+            "精華檔名或工作編號無效。"
+        }
+        val jobPath = "/api/jobs/$jobId"
+        val job = request(jobPath, 200, session = session, cancellation = cancellation) { it.payload() }
+        val videos = job.videos().associateBy { it.filename }
+        val combine = filenames.size > 1
+        if (job.text("user_id") != session.userId || job.text("id") != jobId ||
+            !filenames.all { it in videos } || (combine && filenames.any { videos[it]?.kind != HighlightKind.Point })) {
             throw IOException("目前帳號無法下載這個成品。")
         }
+        val path = if (combine) "$jobPath/selected-reel" else "$jobPath/files/${filenames.single()}"
+        val body = if (combine) JsonObject().apply {
+            add("filenames", JsonArray().also { array -> filenames.forEach(array::add) })
+        }.jsonBody() else null
         val target = destination.absoluteFile
         val folder = target.parentFile ?: throw IOException("無法找到手機上的影片暫存空間。")
         if (!folder.isDirectory && !folder.mkdirs()) throw IOException("無法建立手機上的影片暫存空間。")
-        // A preview is optional. Budget currently free bytes without evicting other caches.
+        // Leave storage for the rest of the app while streaming the MP4.
         @Suppress("UsableSpace")
         val available = (folder.usableSpace - PREVIEW_SPACE_RESERVE).coerceAtLeast(0)
         val limit = minOf(available, MAX_PREVIEW_SIZE)
         if (limit == 0L) throw IOException("手機沒有足夠空間暫存成品。")
         val temporary = File.createTempFile("highlightcraft-preview-", ".part", folder)
         try {
-            request("/api/jobs/$jobId/files/$filename", 200, session = session, cancellation = cancellation) { response ->
+            request(path, 200, if (combine) "POST" else "GET", session,
+                headers = mapOf("Accept" to "video/mp4"), body = body, cancellation = cancellation,
+                client = if (combine) REEL_CLIENT else CLIENT) { response ->
                 val mediaType = response.body.contentType()
                 if (mediaType?.type != "video" && mediaType?.toString() != "application/octet-stream") {
                     throw IOException("伺服器沒有回傳可播放的影片。")
@@ -209,6 +232,17 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                 }
             }
             if (!temporary.renameTo(target)) throw IOException("無法儲存暫存成品。")
+        } catch (error: CraftApiException) {
+            if (!combine) throw error
+            val message = when (error.statusCode) {
+                404, 409 -> "找不到這組單球，請重新整理比賽。自架工作區需更新至 1.6.0 以上。"
+                413 -> "所選影片太大，請減少球數再合成。"
+                422 -> "每次可合成最多 100 個不同的好球，請重新選取。"
+                503 -> "工作區正在合成其他影片，請稍後重試。"
+                504 -> "合成時間過長，請減少球數再試一次。"
+                else -> throw error
+            }
+            throw CraftApiException(error.statusCode, message)
         } finally {
             temporary.delete()
         }
@@ -359,6 +393,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         headers: Map<String, String> = emptyMap(),
         body: RequestBody? = null,
         cancellation: ApiCancellation? = null,
+        client: OkHttpClient = CLIENT,
         read: (Response) -> T,
     ): T {
         if (session != null && (session.cloud != null || session.base != base)) {
@@ -369,7 +404,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
             .header("Cache-Control", "no-store")
         headers.forEach { (name, value) -> request.header(name, value) }
         if (session != null) request.header("Cookie", session.cookieHeader)
-        val call = CLIENT.newCall(request.build())
+        val call = client.newCall(request.build())
         cancellation?.track(call)
         try {
             return call.execute().use { response ->
@@ -445,7 +480,8 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
             val name = file.text("name")?.takeIf(PREVIEW_NAME::matches) ?: return@mapNotNull null
             if (!seen.add(name)) return@mapNotNull null
             val kind = file.text("kind")
-            val index = POINT_NAME.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+            val index = POINT_NAME.matchEntire(name)?.groupValues?.drop(1)
+                ?.firstNotNullOfOrNull { it.toIntOrNull() }?.takeIf { it > 0 }
             when {
                 kind == "reel" || name == "best_points_reel.mp4" ->
                     HighlightVideo(name, HighlightKind.Reel)
@@ -453,7 +489,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                     pointCount++
                     val number = index ?: pointCount
                     // The exporter numbers point files in source order. A legacy clip has no such time mapping.
-                    val timing = index?.takeIf { points != null && it <= points.size() }
+                    val timing = index?.takeIf { name.startsWith("point_", ignoreCase = true) && points != null && it <= points.size() }
                         ?.let { points?.get(it - 1) }?.takeIf { it.isJsonObject }?.asJsonObject
                     val start = timing?.seconds("start")
                     val end = timing?.seconds("end")?.takeIf { start != null && it > start }
@@ -461,7 +497,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                 }
                 else -> HighlightVideo(name, HighlightKind.Other)
             }
-        }.sortedBy { it.kind.ordinal }
+        }.sortedWith(compareBy<HighlightVideo> { it.kind.ordinal }.thenBy { it.number })
     }
 
     private fun JsonObject.seconds(key: String): Double? = get(key)
@@ -514,7 +550,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         private const val MAX_PREVIEW_SIZE = 1024 * 1024 * 1024L
         private const val PREVIEW_SPACE_RESERVE = 32 * 1024 * 1024L
         private val PREVIEW_NAME = Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,175}\\.mp4", RegexOption.IGNORE_CASE)
-        private val POINT_NAME = Regex("""point_(\d+)_rank_\d+\.mp4""", RegexOption.IGNORE_CASE)
+        private val POINT_NAME = Regex("""(?:point_(\d+)_rank_\d+|highlight_(\d+)_rank_\d+|clip_(\d+))\.mp4""", RegexOption.IGNORE_CASE)
         private val TUS_HEADERS = mapOf("Tus-Resumable" to "1.0.0")
         private val REJECTED_CREATES = setOf(400, 401, 403, 404, 405, 412, 413, 415, 422, 429)
         private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -529,6 +565,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
             .writeTimeout(45, TimeUnit.SECONDS)
             .connectionPool(ConnectionPool(3, 2, TimeUnit.MINUTES))
             .build()
+        private val REEL_CLIENT = CLIENT.newBuilder().readTimeout(110, TimeUnit.SECONDS).build()
     }
 }
 

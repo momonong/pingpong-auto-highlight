@@ -202,7 +202,7 @@ import kotlinx.coroutines.CancellationException
             Text("設定",Modifier.semantics { heading() },style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.SemiBold)
             SectionTitle(if (useWorkspace || session != null && session.cloud == null) "工作區帳號" else "pCloud 帳號")
             if (session == null) {
-                Subtext(if (useWorkspace) "用工作區帳號登入，接續原片與剪輯工作。" else "選擇 pCloud 上傳時，原片會存到 $CLOUD_FOLDER_LABEL。")
+                Subtext(if (useWorkspace) "使用和 HighlightCraft 桌面版相同的帳號與密碼。" else "選擇 pCloud 上傳時，原片會存到 $CLOUD_FOLDER_LABEL。")
                 if (state.cloudChallenge != null && !useWorkspace) {
                     CloudVerification(state.cloudChallenge, state.connecting, act)
                 } else {

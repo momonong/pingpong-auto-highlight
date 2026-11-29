@@ -59,6 +59,7 @@ class StudioScreenTest {
         var wide by mutableStateOf(false)
         var played: String? = null
         var shared = emptyList<String>()
+        var saved = emptyList<String>()
         setContent {
             Box(Modifier.width(if (wide) 840.dp else 375.dp).fillMaxHeight()) {
                 CraftTheme {
@@ -67,7 +68,9 @@ class StudioScreenTest {
                             played = video?.filename
                             kotlinx.coroutines.awaitCancellation()
                         },
-                        shareHighlights = { _, names, _ -> shared = names },
+                        exportHighlights = { _, names, destination, _ ->
+                            if (destination == HighlightDestination.Share) shared = names else saved = names
+                        },
                     ))
                 }
             }
@@ -76,21 +79,28 @@ class StudioScreenTest {
         onNodeWithText(training.title).assertDoesNotExist()
         onNodeWithText("整場精華 · 3 段單球").assertIsDisplayed()
         onNodeWithText(match.title).performClick()
-        onNodeWithText("選球後分享").assertIsNotEnabled()
+        onNodeWithText("合成並分享").assertIsNotEnabled()
+        onNodeWithText("儲存影片").assertIsNotEnabled()
         onNodeWithContentDescription("播放第 2 球").performScrollTo().performClick()
         waitForIdle()
         assertEquals(points[1].filename, played)
         onNodeWithText("關閉播放器").performClick()
-        onNodeWithText("第 2 球").performScrollTo().performClick()
         onNodeWithText("第 3 球").performScrollTo().performClick()
+        onNodeWithText("第 1 球").performScrollTo().performClick()
         capture("point-selection-folded")
         runOnUiThread { wide = true }
         onNodeWithText("已剪好的比賽").assertIsDisplayed()
-        onNodeWithText("分享所選（2）").assertIsEnabled().performClick()
-        assertEquals(points.drop(1).map { it.filename }, shared)
+        onNodeWithText("已選 2 球 · 依比賽順序合成 1 支影片").assertIsDisplayed()
+        onNodeWithText("合成並分享").assertIsEnabled().performClick()
+        val expected = listOf(points.first().filename, points.last().filename)
+        assertEquals(expected, shared)
+        onNodeWithText("儲存影片").performClick()
+        assertEquals(expected, saved)
         capture("point-selection-unfolded")
         onNodeWithText("分享整場精華").performScrollTo().performClick()
         assertEquals(listOf(reel.filename), shared)
+        onNodeWithText("儲存整場精華").performScrollTo().performClick()
+        assertEquals(listOf(reel.filename), saved)
     }
 
     @Test fun aPointOnlyResultCanBeSharedAndAFailedPreparationCanBeRetried() = ui {
@@ -99,7 +109,7 @@ class StudioScreenTest {
         var attempts = 0
         setContent {
             CraftTheme { StudioApp(state.copy(films = listOf(match)), null, StudioActions(
-                shareHighlights = { _, names, _ ->
+                exportHighlights = { _, names, _, _ ->
                     assertEquals(listOf(point.filename), names)
                     if (++attempts == 1) throw java.io.IOException("下載中斷")
                 },
@@ -109,9 +119,9 @@ class StudioScreenTest {
         onNodeWithText("挑球與分享").performClick()
         onNodeWithText("播放整場精華").assertDoesNotExist()
         onNodeWithText("第 1 球").performClick()
-        onNodeWithText("分享所選（1）").performClick()
+        onNodeWithText("分享這一球").performClick()
         onNodeWithText("下載中斷").assertIsDisplayed()
-        onNodeWithText("分享所選（1）").performClick()
+        onNodeWithText("分享這一球").performClick()
         assertEquals(2, attempts)
     }
 

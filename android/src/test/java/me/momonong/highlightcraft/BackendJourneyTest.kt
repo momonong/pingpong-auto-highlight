@@ -100,8 +100,8 @@ class BackendJourneyTest {
         val points = job.videos.filter { it.kind == HighlightKind.Point }
         assertEquals(listOf(job.id), resumedApi.jobsPage(owner, limit = 1).jobs.map { it.id })
         assertTrue(resumedApi.jobsPage(owner, limit = 1, offset = 1).jobs.isEmpty())
-        assertEquals(listOf(1, 2), points.map { it.number })
-        assertEquals(listOf(0.0, 0.5), points.map { it.start })
+        assertEquals(listOf(1, 2, 3), points.map { it.number })
+        assertEquals(listOf(0.0, 0.33, 0.67), points.map { it.start })
         val bytes = points.map { point ->
             val file = File(fixtureFile.parentFile, point.filename)
             resumedApi.downloadPreview(owner, job.id, point.filename, file)
@@ -111,25 +111,30 @@ class BackendJourneyTest {
         assertTrue(!bytes.first().contentEquals(preview.readBytes()))
         val app = ApplicationProvider.getApplicationContext<Application>()
         app.contentResolver.acquireContentProviderClient("${app.packageName}.highlights")!!.close()
-        val share = prepareHighlightShare(app, job.filename, points) { point, destination ->
-            resumedApi.downloadPreview(owner, job.id, point.filename, destination)
+        val chosen = listOf(points.last(), points.first())
+        val share = prepareHighlightShare(app, job.filename, chosen) { destination ->
+            resumedApi.downloadHighlights(owner, job.id, chosen.map { it.filename }, destination)
         }
         try {
             @Suppress("DEPRECATION")
             val send = requireNotNull(share.chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
-            assertEquals(Intent.ACTION_SEND_MULTIPLE, send.action)
-            val attachments = requireNotNull(send.clipData)
-            assertEquals(bytes.size, attachments.itemCount)
-            for ((index, expected) in bytes.withIndex()) {
-                val uri = attachments.getItemAt(index).uri
-                assertTrue(app.contentResolver.openInputStream(uri)!!.use { expected.contentEquals(it.readBytes()) })
-            }
+            assertEquals(Intent.ACTION_SEND, send.action)
+            val attachment = requireNotNull(send.clipData)
+            assertEquals(1, attachment.itemCount)
+            val combined = app.contentResolver.openInputStream(attachment.getItemAt(0).uri)!!.use { it.readBytes() }
+            assertEquals("ftyp", String(combined, 4, 4, Charsets.US_ASCII))
+            assertTrue((bytes + listOf(preview.readBytes())).none { it.contentEquals(combined) })
+            assertTrue(combined.contentEquals(share.file.readBytes()))
+            File(fixtureFile.parentFile, "verified-selected.mp4").writeBytes(combined)
         } finally { share.discard() }
         val otherPreview = File(fixtureFile.parentFile, "foreign-reel.mp4")
         val deniedPreview = assertThrows(CraftApiException::class.java) {
             resumedApi.downloadPreview(other, job.id, reel, otherPreview)
         }
         assertEquals(404, deniedPreview.statusCode)
+        assertEquals(404, assertThrows(CraftApiException::class.java) {
+            resumedApi.downloadHighlights(other, job.id, chosen.map { it.filename }, otherPreview)
+        }.statusCode)
         assertTrue(!otherPreview.exists())
         assertTrue(resumedApi.recentJobs(other).isEmpty())
     }

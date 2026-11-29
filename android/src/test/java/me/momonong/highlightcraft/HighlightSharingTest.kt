@@ -26,51 +26,52 @@ class HighlightSharingTest {
         app.contentResolver.acquireContentProviderClient("${app.packageName}.highlights")!!.close()
     }
 
-    @Test fun theReceiverCanReadExactlyTheSelectedAttachmentsWithoutLoggingIn() {
+    @Test fun oneOrManyPointsProduceOneReadableNamedMp4() {
         val second = point.copy(filename = "point_002_rank_01.mp4", number = 2)
-        val payloads = mapOf(point to byteArrayOf(11, 12), second to byteArrayOf(21), reel to byteArrayOf(41))
-        fun receive(videos: List<HighlightVideo>): Intent {
-            val prepared = prepareHighlightShare(app, "週末球賽.mp4", videos) { video, file ->
-                file.writeBytes(payloads.getValue(video))
+        val bytes = byteArrayOf(11, 12, 21)
+        for ((selection, label) in listOf(listOf(second, point) to "自選精華（2 球）",
+            listOf(point) to "第 1 球", listOf(reel) to "整場精華")) {
+            var downloads = 0
+            val prepared = prepareHighlightShare(app, "週末球賽.mp4", selection) { file ->
+                downloads++
+                file.writeBytes(bytes)
             }
-            val chooser = prepared.chooser
-            assertEquals(Intent.ACTION_CHOOSER, chooser.action)
-            return requireNotNull(chooser.getParcelableExtra(Intent.EXTRA_INTENT))
+            try {
+                assertEquals(1, downloads)
+                assertEquals(Intent.ACTION_CHOOSER, prepared.chooser.action)
+                val send = requireNotNull(prepared.chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
+                assertEquals(Intent.ACTION_SEND, send.action)
+                assertEquals("video/mp4", send.type)
+                assertNull(send.`package`)
+                assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, send.flags)
+                assertEquals(1, send.clipData!!.itemCount)
+                val stream = requireNotNull(send.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+                assertEquals(stream, send.clipData!!.getItemAt(0).uri)
+                assertEquals("${app.packageName}.highlights", stream.authority)
+                assertArrayEquals(bytes, app.contentResolver.openInputStream(stream)!!.use { it.readBytes() })
+                app.contentResolver.query(stream, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)!!.use {
+                    assertTrue(it.moveToFirst())
+                    assertEquals("週末球賽・$label.mp4", it.getString(0))
+                }
+                assertArrayEquals(bytes, prepared.file.readBytes())
+            } finally { prepared.discard() }
         }
-        val batch = receive(listOf(second, point))
-        assertEquals(Intent.ACTION_SEND_MULTIPLE, batch.action)
-        assertEquals("video/mp4", batch.type)
-        assertNull(batch.`package`)
-        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, batch.flags)
-        val streams = requireNotNull(batch.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM))
-        assertEquals(2, streams.size)
-        listOf(second, point).forEachIndexed { index, video ->
-            val uri = streams[index]
-            assertEquals(uri, batch.clipData!!.getItemAt(index).uri)
-            assertEquals("${app.packageName}.highlights", uri.authority)
-            assertArrayEquals(payloads[video], app.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
-            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)!!.use {
-                assertTrue(it.moveToFirst())
-                assertEquals("週末球賽・${video.label}.mp4", it.getString(0))
-            }
-        }
-        val single = receive(listOf(reel))
-        assertEquals(Intent.ACTION_SEND, single.action)
-        assertEquals(single.clipData!!.getItemAt(0).uri, single.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
     }
 
-    @Test fun failedPreparationRemovesTheWholeBatchAndUnrelatedVideosCannotBeShared() {
+    @Test fun failureLeavesNoPartialShareAndReelsCannotBeMixedWithPoints() {
         val root = File(app.cacheDir, "shared-highlights")
         val before = root.list().orEmpty().toSet()
         assertThrows(IOException::class.java) {
-            prepareHighlightShare(app, "比賽", listOf(point, reel)) { video, file ->
+            prepareHighlightShare(app, "比賽", listOf(point)) { file ->
                 file.writeBytes(byteArrayOf(1))
-                if (video == reel) throw IOException("interrupted")
+                throw IOException("interrupted")
             }
         }
         assertEquals(before, root.list().orEmpty().toSet())
-        assertThrows(IllegalArgumentException::class.java) {
-            prepareHighlightShare(app, "比賽", listOf(point.copy(kind = HighlightKind.Other))) { _, _ -> fail() }
+        for (invalid in listOf(emptyList(), listOf(point, reel), listOf(point.copy(kind = HighlightKind.Other)))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                prepareHighlightShare(app, "比賽", invalid) { fail() }
+            }
         }
     }
 }

@@ -83,23 +83,25 @@ import kotlinx.coroutines.launch
     }
 }
 
-internal data class HighlightShareAction(
-    val progress: String?, val error: String?, val start: (List<String>) -> Unit, val cancel: () -> Unit,
+internal enum class HighlightDestination { Share, Save }
+
+internal data class HighlightExportAction(
+    val progress: String?, val error: String?, val start: (List<String>, HighlightDestination) -> Unit, val cancel: () -> Unit,
 )
 
-@Composable internal fun rememberHighlightShare(
-    film: Film?, share: suspend (Film, List<String>, (String) -> Unit) -> Unit,
-): HighlightShareAction {
+@Composable internal fun rememberHighlightExport(
+    film: Film?, export: suspend (Film, List<String>, HighlightDestination, (String) -> Unit) -> Unit,
+): HighlightExportAction {
     val scope = rememberCoroutineScope()
     var task by remember { mutableStateOf<Job?>(null) }
     var progress by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
-    return HighlightShareAction(progress, error, start = { names ->
+    return HighlightExportAction(progress, error, start = { names, destination ->
         if (film != null && names.isNotEmpty() && task?.isActive != true) {
             progress = "正在準備影片…"
             error = null
             task = scope.launch {
-                try { share(film, names) { progress = it } }
+                try { export(film, names, destination) { progress = it } }
                 catch (cancelled: CancellationException) { throw cancelled }
                 catch (failure: Exception) { error = failure.message ?: "無法準備影片，請再試一次。" }
                 finally { progress = null }
@@ -110,12 +112,12 @@ internal data class HighlightShareAction(
 
 @Composable internal fun HighlightMatch(
     film: Film, back: (() -> Unit)?, play: (HighlightVideo) -> Unit,
-    chosen: List<String>, choose: (List<String>) -> Unit, share: HighlightShareAction,
+    chosen: List<String>, choose: (List<String>) -> Unit, export: HighlightExportAction,
 ) {
     val reel = film.highlights.firstOrNull { it.kind == HighlightKind.Reel }
     val points = film.highlights.filter { it.kind == HighlightKind.Point }
     val selected = points.filter { it.filename in chosen }.map { it.filename }
-    val busy = share.progress != null
+    val busy = export.progress != null
     Column(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -130,7 +132,14 @@ internal data class HighlightShareAction(
                 Button(onClick = { play(reel) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Glyph(Mark.Play, size = 16.dp); Spacer(Modifier.width(8.dp)); Text("播放整場精華")
                 }
-                TextButton(onClick = { share.start(listOf(reel.filename)) }, enabled = !busy) { Text("分享整場精華") }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = { export.start(listOf(reel.filename), HighlightDestination.Share) }, enabled = !busy) {
+                        Text("分享整場精華")
+                    }
+                    TextButton(onClick = { export.start(listOf(reel.filename), HighlightDestination.Save) }, enabled = !busy) {
+                        Text("儲存整場精華")
+                    }
+                }
             }
             item {
                 HorizontalDivider()
@@ -158,18 +167,30 @@ internal data class HighlightShareAction(
                 HorizontalDivider()
             }
         }
-        if (points.isNotEmpty() || busy || share.error != null) {
+        if (points.isNotEmpty() || busy || export.error != null) {
             HorizontalDivider()
             Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                share.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                if (share.progress != null) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(share.progress, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                    TextButton(onClick = share.cancel) { Text("取消準備") }
+                export.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (export.progress != null) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(export.progress, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = export.cancel) { Text("取消準備") }
                 } else if (points.isNotEmpty()) {
-                    Button(onClick = { share.start(selected) }, enabled = selected.isNotEmpty(),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                        Text(if (selected.isEmpty()) "選球後分享" else "分享所選（${selected.size}）")
+                    val count = selected.size
+                    Subtext(when (count) {
+                        0 -> "勾選想放進精華的好球"
+                        1 -> "已選 1 球"
+                        else -> "已選 $count 球 · 依比賽順序合成 1 支影片"
+                    })
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { export.start(selected, HighlightDestination.Share) }, enabled = count > 0,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                            Text(if (count == 1) "分享這一球" else "合成並分享")
+                        }
+                        OutlinedButton(onClick = { export.start(selected, HighlightDestination.Save) }, enabled = count > 0,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp)) {
+                            Text("儲存影片")
+                        }
                     }
                 }
             }

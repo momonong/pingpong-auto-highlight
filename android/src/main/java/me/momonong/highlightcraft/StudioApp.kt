@@ -50,7 +50,7 @@ internal data class StudioActions(
     val consumedSuggestion: () -> Unit = {},
     val workspace: () -> Unit = {},
     val preview: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> File = { f, _, _ -> requireNotNull(f.file) },
-    val shareHighlights: suspend (Film, List<String>, (String) -> Unit) -> Unit = { _, _, _ -> },
+    val exportHighlights: suspend (Film, List<String>, HighlightDestination, (String) -> Unit) -> Unit = { _, _, _, _ -> },
     val earlierJobs: () -> Unit = {},
     val releasePlayback: () -> Unit = {},
 )
@@ -72,8 +72,8 @@ internal data class StudioActions(
         mutableStateOf<List<String>>(emptyList())
     }
     val currentMatch = selectedFilm?.takeIf { highlights && !settings }
-    val shareAction = key(state.workspaceSession?.base, state.workspaceSession?.userId, currentMatch?.key) {
-        rememberHighlightShare(currentMatch, act.shareHighlights)
+    val exportAction = key(state.workspaceSession?.base, state.workspaceSession?.userId, currentMatch?.key) {
+        rememberHighlightExport(currentMatch, act.exportHighlights)
     }
     LaunchedEffect(state.suggestedKey) {
         state.suggestedKey?.let { selected = it; highlights = false; settings = false; driveEditor = false; previewKey = null; act.consumedSuggestion() }
@@ -164,7 +164,7 @@ internal data class StudioActions(
                             highlights && selectedFilm != null -> key(state.workspaceSession?.base, state.workspaceSession?.userId, selectedFilm.key) {
                                 HighlightMatch(selectedFilm, if (back) ({ selected = null }) else null,
                                     play = { video -> previewName = video.filename; previewKey = selectedFilm.key },
-                                    chosen = chosen, choose = { chosen = it }, share = shareAction)
+                                    chosen = chosen, choose = { chosen = it }, export = exportAction)
                             }
                             highlights -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                                 Subtext("從比賽清單選一場，查看精華和單球片段。")
