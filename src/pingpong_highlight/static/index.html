@@ -3,22 +3,20 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#0a0d12" />
-    <meta name="description" content="把桌球比賽影片自動剪成逐分精彩集錦的本機工具。" data-i18n-content="meta.description" />
+    <meta name="theme-color" content="#f5f6f2" />
+    <meta name="description" content="在私人工作區上傳桌球比賽、檢視剪輯進度與複核回合。" data-i18n-content="meta.description" />
     <title data-i18n="meta.title">HighlightCraft — 桌球精彩集錦</title>
     <meta name="hc-root-path" content="__HC_ROOT_PATH__">
     <script src="__HC_ROOT_PATH__/static/paths.js"></script>
-    <script src="__HC_ROOT_PATH__/static/i18n.js?v=1.4.2"></script>
-    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/styles.css?v=1.4.2" />
+    <script src="__HC_ROOT_PATH__/static/i18n.js?v=1.5.0"></script>
+    <link rel="icon" href="__HC_ROOT_PATH__/static/brand.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/styles.css?v=1.5.0" />
   </head>
   <body>
-    <div class="ambient ambient-one" aria-hidden="true"></div>
-    <div class="ambient ambient-two" aria-hidden="true"></div>
-
     <header id="top" class="topbar">
-      <a class="brand" href="/" aria-label="HighlightCraft 首頁" data-i18n-aria-label="brand.home">
-        <span class="brand-mark" aria-hidden="true"><i></i><i></i></span>
-        <span><b>HIGHLIGHTCRAFT</b><small>LOCAL HIGHLIGHT STUDIO</small></span>
+      <a class="brand" href="__HC_ROOT_PATH__/" aria-label="HighlightCraft 首頁" data-i18n-aria-label="brand.home">
+        <img class="brand-mark" src="__HC_ROOT_PATH__/static/brand.svg" width="34" height="34" alt="" />
+        <b>HighlightCraft</b>
       </a>
       <div class="topbar-actions">
         <button id="languageToggle" class="language-switch" type="button" role="switch" aria-checked="false" aria-label="中文介面" title="切換至英文">
@@ -41,15 +39,19 @@
     <main id="loginView" class="login-shell">
       <section class="login-panel" aria-labelledby="loginTitle">
         <div class="login-intro">
-          <p class="eyebrow"><span>PRIVATE STUDIO</span><i></i><span>MEMBER ACCESS</span></p>
-          <h1 id="loginTitle"><span data-i18n="login.titleLead">你的每場球，</span><br /><em data-i18n="login.titleAccent">都有自己的位置。</em></h1>
-          <p data-i18n="login.lead">登入後上傳的原片、處理進度與剪輯成品，都只會收進你的個人影片庫。</p>
+          <div class="court-diagram" aria-hidden="true"><span></span><i></i></div>
+          <h1 id="loginTitle" data-i18n="desktop.signInTitle">登入剪輯工作區</h1>
+          <p data-i18n="desktop.signInLead">登入同一帳號即可查看自己的所有影片。你可以用手機上傳比賽原片，再到桌面預覽精華與複核回合。</p>
+          <div class="mobile-release" data-mobile-release>
+            <span data-i18n="desktop.mobileApp">Android 版</span>
+            <a data-mobile-download download hidden data-i18n="desktop.mobileDownload">下載 APK</a>
+            <small data-mobile-version role="status"></small>
+          </div>
         </div>
         <form id="loginForm" class="login-form">
-          <span class="section-kicker" data-i18n="login.kicker">SIGN IN / 登入</span>
           <label for="loginUsername"><span data-i18n="common.username">帳號</span><input id="loginUsername" name="username" type="text" autocomplete="username" required autofocus /></label>
           <label for="loginPassword"><span data-i18n="common.password">密碼</span><input id="loginPassword" name="password" type="password" autocomplete="current-password" required /></label>
-          <button id="loginButton" class="primary" type="submit"><span data-i18n="login.submit">進入我的剪輯室</span><i aria-hidden="true">↗</i></button>
+          <button id="loginButton" class="primary" type="submit"><span data-i18n="login.submit">登入</span></button>
           <p id="loginMessage" class="login-message" hidden aria-live="polite"></p>
           <small data-i18n="login.help">帳號由管理員建立；若忘記密碼，請聯絡提供這套系統的人。</small>
         </form>
@@ -57,96 +59,35 @@
     </main>
 
     <main id="appShell" class="shell" hidden>
+      <aside class="workspace-rail">
+        <nav id="workspaceNav" class="workspace-nav" aria-label="影片工作區" data-i18n-aria-label="workspace.library">
+          <button type="button" data-view="library" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h6l2 2h10v10H3z"/></svg><span data-i18n="workspace.title">我的影片</span></button>
+          <button type="button" data-view="annotations" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4H5v16h14V4h-3M9 3h6v4H9zm0 11 2 2 4-5"/></svg><span data-i18n="workspace.annotate">人工標記</span></button>
+          <button type="button" data-view="admin" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M8 3v6m8 0v6m-6 0v6"/></svg><span data-i18n="workspace.admin">管理</span></button>
+        </nav>
+        <div class="rail-utility">
+          <button id="accountSettingsButton" type="button" data-i18n="desktop.accountSettings">帳號安全</button>
+          <div class="mobile-release" data-mobile-release>
+            <span data-i18n="desktop.mobileApp">Android 版</span>
+            <a data-mobile-download download hidden data-i18n="desktop.mobileDownload">下載 APK</a>
+            <small data-mobile-version role="status"></small>
+          </div>
+        </div>
+      </aside>
+      <div class="workspace-main">
       <header class="workspace-heading">
-        <div><span class="section-kicker">MY STUDIO</span><h1 data-i18n="workspace.title">我的影片</h1><p data-i18n="workspace.lead">從原片到精彩集錦，在這裡掌握每一步。</p></div>
-        <button id="addVideoButton" class="primary" type="button" aria-expanded="false" aria-controls="addFootage" data-i18n="workspace.add">新增影片</button>
+        <div><h1 id="workspaceTitle" data-i18n="workspace.title">我的影片</h1><p id="workspaceLead" data-i18n="desktop.workspaceLead">比賽原片、剪輯進度與精華成品。</p></div>
+        <div class="workspace-actions">
+          <button id="openDriveButton" type="button" class="secondary" data-i18n="desktop.addDrive">從 Drive 匯入</button>
+          <button id="addVideoButton" class="primary" type="button" aria-expanded="false" aria-controls="addFootage"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span data-i18n="workspace.add">新增影片</span></button>
+        </div>
       </header>
-      <nav id="workspaceNav" class="workspace-nav" aria-label="影片工作區" data-i18n-aria-label="workspace.library">
-        <button type="button" data-view="library" aria-pressed="true" data-i18n="workspace.title">我的影片</button>
-        <button type="button" data-view="admin" hidden data-i18n="workspace.admin">管理</button>
-        <button type="button" data-view="annotations" hidden data-i18n="workspace.annotate">人工標記</button>
-      </nav>
       <p id="activityNotice" class="activity-notice" role="status" data-i18n="workspace.loading">正在讀取影片與進度…</p>
       <section class="workspace">
-        <article id="addFootage" class="panel upload-card" hidden>
-          <div class="panel-heading">
-            <div>
-              <span class="section-kicker">01 / ADD FOOTAGE</span>
-              <h2 data-i18n="upload.title">加入一段比賽影片</h2>
-              <p data-i18n="upload.lead">從手機直傳，或貼上 Google Drive 公開連結。</p>
-            </div>
-            <span class="privacy"><i></i><span data-i18n="upload.privacy">本機剪輯</span></span>
-          </div>
-
-          <label id="dropZone" class="drop-zone" for="videoInput">
-            <input id="videoInput" type="file" accept="video/*,.mov,.mp4,.m4v,.mkv" />
-            <span class="drop-icon" aria-hidden="true">
-              <svg viewBox="0 0 32 32" role="presentation">
-                <path d="M16 22V7m0 0-6 6m6-6 6 6M7 20v5h18v-5" />
-              </svg>
-            </span>
-            <strong id="filePrompt" data-i18n="upload.filePrompt">點一下，從相簿選擇原片</strong>
-            <small id="fileMeta" data-i18n="upload.fileMeta">也可以把 MOV、MP4、HEVC 影片拖到這裡</small>
-            <span class="format-row"><i>MOV</i><i>MP4</i><i>HEVC</i><i>4K</i></span>
-          </label>
-
-          <button id="uploadButton" class="primary" type="button" disabled>
-            <span data-i18n="upload.start">開始上傳與製作</span><i aria-hidden="true">↗</i>
-          </button>
-
-          <div id="transferPanel" class="transfer" hidden aria-live="polite">
-            <div class="transfer-row">
-              <strong id="transferLabel" data-i18n="transfer.preparing">準備中</strong>
-              <span id="transferPercent">0%</span>
-            </div>
-            <div class="progress-track"><span id="transferBar"></span></div>
-            <div class="transfer-row muted">
-              <span id="transferDetail" data-i18n="transfer.creatingSession">正在建立續傳工作階段</span>
-              <button id="pauseButton" class="text-button" type="button" data-i18n="transfer.pause">暫停</button>
-            </div>
-          </div>
-
-          <div class="source-divider"><span data-i18n="drive.divider">或交給電腦從雲端下載</span></div>
-
-          <form id="driveForm" class="drive-source">
-            <div class="drive-source-heading">
-              <span class="drive-mark" aria-hidden="true">
-                <svg viewBox="0 0 32 28" role="presentation">
-                  <path class="drive-blue" d="M11.1 0h9.8l11.1 19.2h-9.8z" />
-                  <path class="drive-green" d="M11.1 0 0 19.2l4.9 8.5L16 8.5z" />
-                  <path class="drive-yellow" d="M4.9 27.7h22.2l4.9-8.5H9.8z" />
-                </svg>
-              </span>
-              <span><b>Google Drive</b><small data-i18n="drive.background">背景下載，關閉此頁也會繼續</small></span>
-            </div>
-            <div class="drive-input-row">
-              <label class="sr-only" for="driveUrl" data-i18n="drive.urlLabel">Google Drive 影片共用連結</label>
-              <input
-                id="driveUrl"
-                type="url"
-                inputmode="url"
-                autocomplete="url"
-                maxlength="2048"
-                placeholder="貼上 drive.google.com 影片連結"
-                data-i18n-placeholder="drive.placeholder"
-              />
-              <button id="driveButton" type="submit" disabled data-i18n="drive.start">開始匯入</button>
-            </div>
-            <p class="drive-hint"><i aria-hidden="true"></i><span data-i18n="drive.hint">共用設定請選「知道連結的任何人」且權限為「檢視者」</span></p>
-            <p id="driveMessage" class="drive-message" hidden aria-live="polite"></p>
-          </form>
-
-          <div class="upload-note">
-            <span class="network-icon" aria-hidden="true"><i></i><i></i><i></i></span>
-            <p><b data-i18n="upload.onlineTitle">上傳時請保持這台電腦在線</b><small data-i18n="upload.onlineBody">開始處理後可以關閉此頁，電腦會繼續工作。</small></p>
-          </div>
-        </article>
-
         <article class="panel jobs-card">
           <div class="panel-heading jobs-heading">
             <div>
-              <span class="section-kicker">VIDEO LIBRARY</span>
-              <h2 data-i18n="library.title">我的影片庫</h2>
+              <h2 data-i18n="library.title">比賽清單</h2>
               <p id="jobCount" data-i18n="library.waiting">等待第一支影片</p>
             </div>
             <button id="refreshButton" class="icon-button" type="button" aria-label="重新整理" data-i18n-aria-label="common.refresh">
@@ -162,28 +103,91 @@
           </div>
           <p id="filterEmpty" class="empty-state" hidden data-i18n="workspace.noMatch">此分類目前沒有影片</p>
           <div id="emptyJobs" class="empty-state">
-            <div class="empty-reel" aria-hidden="true">
-              <span></span><span></span><span></span><i></i>
-            </div>
             <strong data-i18n="library.emptyTitle">上傳進度與第一支集錦會出現在這裡</strong>
             <p data-i18n="library.emptyBody">傳送中可跨裝置監看；完成後可直接預覽、下載，或用手機分享。</p>
           </div>
-          <div id="importList" class="job-list import-list" aria-live="polite"></div>
-          <div id="uploadList" class="job-list upload-list" aria-live="polite"></div>
-          <div id="jobList" class="job-list" aria-live="polite"></div>
+          <section class="library-group" hidden><h3 data-i18n="desktop.driveGroup">Drive 匯入</h3><div id="importList" class="job-list import-list" aria-live="polite"></div></section>
+          <section class="library-group" hidden><h3 data-i18n="desktop.transferGroup">裝置上傳</h3><div id="uploadList" class="job-list upload-list" aria-live="polite"></div></section>
+          <section class="library-group" hidden><h3 data-i18n="desktop.editGroup">剪輯與成品</h3><div id="jobList" class="job-list" aria-live="polite"></div></section>
+        </article>
+
+        <article id="addFootage" class="panel upload-card" tabindex="-1" aria-labelledby="intakeTitle" hidden>
+          <div class="panel-heading">
+            <div>
+              <h2 id="intakeTitle" data-i18n="desktop.intakeTitle">加入比賽原片</h2>
+              <p data-i18n="desktop.intakeLead">選取一支或多支影片。也可匯入已有分享權限的 Drive 連結。</p>
+            </div>
+            <button id="closeIntakeButton" class="icon-button" type="button" aria-label="關閉加入原片" data-i18n-aria-label="desktop.closeIntake">×</button>
+          </div>
+
+          <label id="dropZone" class="drop-zone" for="videoInput">
+            <input id="videoInput" type="file" accept="video/*,.mov,.mp4,.m4v,.mkv,.avi,.webm,.hevc" multiple />
+            <span class="drop-icon" aria-hidden="true">
+              <svg viewBox="0 0 32 32" role="presentation">
+                <path d="M16 22V7m0 0-6 6m6-6 6 6M7 20v5h18v-5" />
+              </svg>
+            </span>
+            <strong id="filePrompt" data-i18n="upload.filePrompt">選擇比賽原片</strong>
+            <small id="fileMeta" data-i18n="upload.fileMeta">可選多支，也可拖曳到這裡</small>
+          </label>
+
+          <ul id="uploadSelection" class="upload-selection" aria-label="待上傳原片" data-i18n-aria-label="desktop.stagedSources" hidden></ul>
+          <p id="uploadSelectionMessage" class="field-message" role="status" hidden></p>
+          <button id="uploadButton" class="primary" type="button" disabled>
+            <span data-i18n="upload.start">開始上傳與製作</span>
+          </button>
+
+          <div id="transferPanel" class="transfer" hidden aria-live="polite">
+            <p id="transferFile" class="transfer-file"></p>
+            <div class="transfer-row">
+              <strong id="transferLabel" data-i18n="transfer.preparing">準備中</strong>
+              <span id="transferPercent">0%</span>
+            </div>
+            <div class="progress-track"><span id="transferBar"></span></div>
+            <div class="transfer-row muted">
+              <span id="transferDetail" data-i18n="transfer.creatingSession">正在建立續傳工作階段</span>
+              <button id="pauseButton" class="text-button" type="button" data-i18n="transfer.pause">暫停</button>
+            </div>
+          </div>
+
+          <hr class="source-divider" />
+
+          <form id="driveForm" class="drive-source">
+            <div class="drive-source-heading">
+              <span><b>Google Drive</b><small data-i18n="drive.background">背景下載，關閉此頁也會繼續</small></span>
+            </div>
+            <div class="drive-input-row">
+              <label class="sr-only" for="driveUrl" data-i18n="drive.urlLabel">Google Drive 影片共用連結</label>
+              <input
+                id="driveUrl"
+                type="url"
+                inputmode="url"
+                autocomplete="url"
+                maxlength="2048"
+                placeholder="貼上 drive.google.com 影片連結"
+                data-i18n-placeholder="drive.placeholder"
+              />
+              <button id="driveButton" type="submit" disabled data-i18n="drive.start">開始匯入</button>
+            </div>
+            <p class="drive-hint"><i aria-hidden="true"></i><span data-i18n="drive.hint">只匯入已開放下載的連結；私人原片請用裝置上傳。</span></p>
+            <p id="driveMessage" class="drive-message" hidden aria-live="polite"></p>
+          </form>
+
+          <p id="archiveDestination" class="upload-note" data-i18n="desktop.archiveLocal">原片會儲存在此帳號的工作區。</p>
+          <p class="upload-note" data-i18n="desktop.keepTabOpen">直傳期間請保留此頁。上傳完成後，剪輯會在背景繼續。</p>
         </article>
       </section>
 
       <details id="quickGuide" class="panel quick-guide">
         <summary>
-          <span><span class="section-kicker" data-i18n="guide.kicker">QUICK START / 使用教學</span><b data-i18n="guide.title">第一次使用？四步完成你的精彩集錦</b></span>
+          <span><b data-i18n="guide.title">第一次使用？四步完成你的精彩集錦</b></span>
           <span class="guide-toggle"><span data-i18n="guide.expand">展開教學</span><i aria-hidden="true"></i></span>
         </summary>
         <div class="guide-grid">
-          <article><span>01</span><div><b data-i18n="guide.step1Title">選擇原始影片</b><p data-i18n="guide.step1Body">點選上傳區從手機相簿挑選 MOV、MP4 或 HEVC；也可以貼上已開啟「知道連結的任何人」檢視權限的 Google Drive 連結。</p></div></article>
-          <article><span>02</span><div><b data-i18n="guide.step2Title">等待上傳完成</b><p data-i18n="guide.step2Body">直傳期間請保持頁面與這台電腦在線；中斷後重新選同一個檔案，就會從已收到的位置續傳。</p></div></article>
-          <article><span>03</span><div><b data-i18n="guide.step3Title">讓系統背景剪輯</b><p data-i18n="guide.step3Body">看到「已排入佇列」後就能關閉頁面。系統會分析每一分、挑選精彩回合，再輸出一支 Reel。</p></div></article>
-          <article><span>04</span><div><b data-i18n="guide.step4Title">回到影片庫取件</b><p data-i18n="guide.step4Body">登入同一帳號即可查看自己的所有影片。完成後可預覽 Reel、下載 MP4，或展開單分片段與分析檔。</p></div></article>
+          <article><div><b data-i18n="guide.step1Title">選擇原始影片</b><p data-i18n="guide.step1Body">點選上傳區從手機相簿挑選 MOV、MP4 或 HEVC；也可以貼上已開啟「知道連結的任何人」檢視權限的 Google Drive 連結。</p></div></article>
+          <article><div><b data-i18n="guide.step2Title">等待上傳完成</b><p data-i18n="guide.step2Body">直傳期間請保持頁面與這台電腦在線；中斷後重新選同一個檔案，就會從已收到的位置續傳。</p></div></article>
+          <article><div><b data-i18n="guide.step3Title">讓系統背景剪輯</b><p data-i18n="guide.step3Body">看到「已排入佇列」後就能關閉頁面。系統會分析每一分、挑選精彩回合，再輸出一支 Reel。</p></div></article>
+          <article><div><b data-i18n="guide.step4Title">回到影片庫取件</b><p data-i18n="guide.step4Body">登入同一帳號即可查看自己的所有影片。完成後可預覽 Reel、下載 MP4，或展開單分片段與分析檔。</p></div></article>
         </div>
         <p class="guide-note"><b data-i18n="guide.privacyLabel">隱私提醒：</b><span data-i18n="guide.privacyBody">每個帳號只看得到自己的內容；請勿共用帳號。管理員為維護儲存空間，可查看與移除所有使用者的影片。</span></p>
         <p class="guide-note guide-language"><b data-i18n="guide.languageLabel">語言切換：</b><span data-i18n="guide.languageBody">右上角的「中 / EN」可隨時切換繁體中文與英文；重新整理或下次開啟時會沿用你的選擇。</span></p>
@@ -191,7 +195,7 @@
 
       <details id="accountSecurity" class="panel account-security">
         <summary>
-          <span><span class="section-kicker" data-i18n="account.kicker">ACCOUNT / 帳號安全</span><b data-i18n="account.changePassword">更改我的登入密碼</b></span>
+          <span><b data-i18n="account.changePassword">更改我的登入密碼</b></span>
           <span class="guide-toggle"><span data-i18n="account.openSettings">開啟設定</span><i aria-hidden="true"></i></span>
         </summary>
         <form id="changePasswordForm" class="change-password-form">
@@ -206,7 +210,6 @@
       <section id="adminPanel" class="panel admin-panel" hidden aria-labelledby="adminTitle">
         <div class="admin-heading">
           <div>
-            <span class="section-kicker">ADMIN / DATA CONTROL</span>
             <h2 id="adminTitle" data-i18n="admin.title">使用者與資料管理</h2>
             <p data-i18n="admin.lead">管理試用帳號、所有人上傳的原片、處理狀態、剪輯成品與主機容量。</p>
           </div>
@@ -215,14 +218,14 @@
 
         <div id="storageSummary" class="storage-summary" aria-live="polite">
           <article><span data-i18n="storage.used">已使用空間</span><b data-i18n="common.loading">讀取中…</b><small data-i18n="storage.sourceAndOutput">來源與成品合計</small></article>
-          <article><span data-i18n="storage.sources">原始影片</span><b>—</b><small data-i18n="storage.waiting">等待容量資料</small></article>
-          <article><span data-i18n="storage.outputs">剪輯成品</span><b>—</b><small data-i18n="storage.waiting">等待容量資料</small></article>
-          <article><span data-i18n="storage.available">可用空間</span><b>—</b><small data-i18n="storage.hostDisk">主機磁碟</small></article>
+          <article><span data-i18n="storage.sources">原始影片</span><b>–</b><small data-i18n="storage.waiting">等待容量資料</small></article>
+          <article><span data-i18n="storage.outputs">剪輯成品</span><b>–</b><small data-i18n="storage.waiting">等待容量資料</small></article>
+          <article><span data-i18n="storage.available">可用空間</span><b>–</b><small data-i18n="storage.hostDisk">主機磁碟</small></article>
         </div>
 
         <div class="admin-grid">
           <section class="admin-section user-admin" aria-labelledby="userAdminTitle">
-            <div class="admin-section-heading"><div><span>01 / ACCOUNTS</span><h3 id="userAdminTitle" data-i18n="admin.accounts">試用帳號</h3></div><b id="adminUserCount">—</b></div>
+            <div class="admin-section-heading"><div><h3 id="userAdminTitle" data-i18n="admin.accounts">試用帳號</h3></div><b id="adminUserCount">–</b></div>
             <form id="createUserForm" class="create-user-form">
               <div class="admin-form-row">
                 <label><span data-i18n="common.username">帳號</span><input id="newUsername" name="username" type="text" minlength="3" maxlength="64" autocomplete="off" required placeholder="例如 wang_chen" data-i18n-placeholder="admin.usernamePlaceholder" /></label>
@@ -239,8 +242,8 @@
           </section>
 
           <section class="admin-section video-admin" aria-labelledby="videoAdminTitle">
-            <div class="admin-section-heading"><div><span>02 / ALL FOOTAGE</span><h3 id="videoAdminTitle" data-i18n="admin.allVideos">所有影片</h3></div><b id="adminJobCount">—</b></div>
-            <div class="admin-list-subheading"><span data-i18n="admin.pendingSources">未完成來源</span><b id="adminPendingCount">—</b></div>
+            <div class="admin-section-heading"><div><h3 id="videoAdminTitle" data-i18n="admin.allVideos">所有影片</h3></div><b id="adminJobCount">–</b></div>
+            <div class="admin-list-subheading"><span data-i18n="admin.pendingSources">未完成來源</span><b id="adminPendingCount">–</b></div>
             <div id="adminPendingList" class="job-list admin-pending-list" aria-live="polite"><p class="admin-loading" data-i18n="admin.loadingPending">正在讀取未完成來源…</p></div>
             <div class="admin-list-subheading processed"><span data-i18n="admin.jobsAndOutputs">處理工作與成品</span><b data-i18n="admin.perPage">每頁 20 支</b></div>
             <div class="admin-list-legend"><span data-i18n="admin.owner">擁有者</span><span data-i18n="admin.sourceAndStatus">來源與狀態</span><span data-i18n="admin.sourceAndOutput">原片與成品</span></div>
@@ -259,16 +262,14 @@
       >
         <div class="annotation-dev-heading">
           <div>
-            <span class="section-kicker">DEVELOPMENT / MANUAL LABELING</span>
             <h2 id="annotationDevTitle" data-i18n="annotation.devTitle">人工標記精彩球</h2>
-            <p data-i18n="annotation.devLead">短期模型優化工具，與上方的手機上傳、處理及成品下載流程分開。</p>
+            <p data-i18n="desktop.reviewLead">開啟原片，用快捷鍵標記回合，或進入輔助複核。</p>
           </div>
           <span class="annotation-dev-badge"><i aria-hidden="true"></i><span data-i18n="annotation.desktopOnly">僅限電腦</span></span>
         </div>
 
         <div class="annotation-dev-summary">
           <div>
-            <span>POINT REVIEW WORKBENCH</span>
             <p data-i18n="annotation.summary">選擇一支已完成影片，用大播放器與快捷鍵直接標記每一球。</p>
           </div>
           <strong id="annotationDevCount" data-i18n="annotation.waiting">等待可標記影片</strong>
@@ -281,21 +282,12 @@
         <div id="annotationDevList" class="annotation-dev-list" aria-live="polite"></div>
       </section>
 
-      <section class="process-strip" aria-label="集錦製作流程" data-i18n-aria-label="process.label">
-        <div><span>01</span><p><b data-i18n="process.step1Title">讀懂每一分</b><small data-i18n="process.step1Body">從發球到得分各自成段</small></p></div>
-        <div><span>02</span><p><b data-i18n="process.step2Title">挑出精彩球</b><small data-i18n="process.step2Body">依節奏、動態與回合排序</small></p></div>
-        <div><span>03</span><p><b data-i18n="process.step3Title">串成一支 Reel</b><small data-i18n="process.step3Body">保留原比例，俐落直接剪接</small></p></div>
-      </section>
+      </div>
     </main>
-
-    <footer id="appFooter" class="footer" hidden>
-      <span>HIGHLIGHTCRAFT / LOCAL COURT LAB</span>
-      <span>PRIVATE BY DEFAULT · MADE FOR YOUR BEST MOMENTS</span>
-    </footer>
+    <footer id="appFooter" hidden></footer>
 
     <dialog id="adminPasswordDialog" class="admin-password-dialog" aria-labelledby="adminPasswordTitle">
       <form id="adminPasswordForm" method="dialog">
-        <span class="section-kicker">ADMIN / RESET PASSWORD</span>
         <h2 id="adminPasswordTitle" data-i18n="adminPassword.title">重設使用者密碼</h2>
         <p data-i18n="adminPassword.body">輸入至少 8 個字元的新密碼。儲存後，該使用者在其他裝置上的登入會全部失效。</p>
         <label for="adminResetPassword"><span data-i18n="adminPassword.new">新密碼</span><input id="adminResetPassword" type="password" minlength="8" maxlength="1024" autocomplete="new-password" required /></label>
@@ -319,7 +311,6 @@
       <div class="annotation-workspace-shell">
         <header class="annotation-workspace-header">
           <div>
-            <span class="section-kicker">DESKTOP / POINT REVIEW</span>
             <h2 id="annotationWorkspaceTitle" data-i18n="annotation.workspaceTitle">精彩球標記工作區</h2>
             <p id="annotationWorkspaceFilename" data-i18n="annotation.noVideo">尚未選擇影片</p>
           </div>
@@ -360,7 +351,7 @@
           <aside class="annotation-workspace-sidebar">
             <section class="annotation-workspace-section">
               <div class="annotation-workspace-section-heading">
-                <span>01</span><div><b data-i18n="annotation.boundaryTitle">標出一個回合</b><small data-i18n="annotation.boundaryBody">直接用播放器目前時間，不必抄秒數</small></div>
+                <div><b data-i18n="annotation.boundaryTitle">標出一個回合</b><small data-i18n="annotation.boundaryBody">直接用播放器目前時間，不必抄秒數</small></div>
               </div>
               <div class="annotation-workspace-boundaries">
                 <div><span data-i18n="annotation.start">回合起點</span><output id="annotationWorkspaceStart" data-i18n="annotation.notSet">尚未設定</output><button id="annotationWorkspaceMarkStart" type="button" data-i18n-html="annotation.markStartHtml"><kbd>I</kbd> 設為起點</button></div>
@@ -395,7 +386,7 @@
 
             <section class="annotation-workspace-section annotation-workspace-saved">
               <div class="annotation-workspace-section-heading">
-                <span>02</span><div><b data-i18n="annotation.savedTitle">已儲存標記</b><small id="annotationWorkspaceCount" data-i18n="annotation.zeroCount">0 個回合</small></div>
+                <div><b data-i18n="annotation.savedTitle">已儲存標記</b><small id="annotationWorkspaceCount" data-i18n="annotation.zeroCount">0 個回合</small></div>
               </div>
               <div id="annotationWorkspaceList" class="annotation-workspace-list" aria-live="polite"><p data-i18n="annotation.openToLoad">開啟影片後讀取標記…</p></div>
             </section>
@@ -404,15 +395,16 @@
       </div>
     </section>
 
-    <script src="__HC_ROOT_PATH__/static/core.js?v=1.4.2" defer></script>
-    <script src="__HC_ROOT_PATH__/static/connection.js?v=1.4.2" defer></script>
-    <script src="__HC_ROOT_PATH__/static/uploads.js?v=1.4.2" defer></script>
-    <script src="__HC_ROOT_PATH__/static/results.js?v=1.4.2" defer></script>
-    <script src="__HC_ROOT_PATH__/static/annotations.js?v=1.4.2" defer></script>
-    <script src="__HC_ROOT_PATH__/static/sources.js?v=1.4.2" defer></script>
-    <script src="__HC_ROOT_PATH__/static/admin.js?v=1.4.2" defer></script>
-    <script src="__HC_ROOT_PATH__/static/activity.js?v=1.4.2" defer></script>
-    <script src="__HC_ROOT_PATH__/static/workspace.js?v=1.4.2" defer></script>
-    <script src="__HC_ROOT_PATH__/static/app.js?v=1.4.2" defer></script>
+    <script src="__HC_ROOT_PATH__/static/core.js?v=1.5.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/connection.js?v=1.5.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/uploads.js?v=1.5.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/results.js?v=1.5.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/annotations.js?v=1.5.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/sources.js?v=1.5.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/admin.js?v=1.5.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/activity.js?v=1.5.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/workspace.js?v=1.5.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/mobile-release.js?v=1.5.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/app.js?v=1.5.0" defer></script>
   </body>
 </html>

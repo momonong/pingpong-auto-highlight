@@ -39,6 +39,7 @@ from pingpong_highlight.config import Settings
 from pingpong_highlight.db import (
     AnnotationRecord,
     Database,
+    DriveArchiveRecord,
     DriveImportRecord,
     JobRecord,
     StateConflict,
@@ -51,6 +52,7 @@ from pingpong_highlight.drive import (
     DriveImportError,
     DriveImportManager,
 )
+from pingpong_highlight.drive_archive import DriveArchiveManager, DriveArchiver
 from pingpong_highlight.jobs import JobManager
 from pingpong_highlight.pipeline.processor import HighlightProcessor
 from pingpong_highlight.uploads import UploadError, UploadStore
@@ -302,6 +304,7 @@ def _upload_payload(
     record: UploadRecord,
     *,
     owner: UserRecord | None = None,
+    drive_archive: DriveArchiveRecord | None = None,
 ) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "id": record.id,
@@ -313,10 +316,23 @@ def _upload_payload(
         "job_id": record.job_id,
         "created_at": record.created_at,
         "updated_at": record.updated_at,
+        "drive_archive": _drive_archive_payload(drive_archive),
     }
     if owner is not None:
         payload["owner"] = _user_payload(owner)
     return payload
+
+
+def _drive_archive_payload(record: DriveArchiveRecord | None) -> dict[str, Any] | None:
+    if record is None:
+        return None
+    return {
+        "status": record.status,
+        "attempts": record.attempts,
+        "error": record.error,
+        "drive_file_id": record.drive_file_id,
+        "updated_at": record.updated_at,
+    }
 
 
 def _job_payload(
@@ -532,6 +548,7 @@ def create_app(
     *,
     processor: HighlightProcessor | None = None,
     drive_downloader: DriveDownloader | None = None,
+    drive_archiver: DriveArchiver | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.ensure_directories()
@@ -540,6 +557,7 @@ def create_app(
     cleanup = FilesystemCleanup(settings, database)
     uploads = UploadStore(settings, database, cleanup)
     jobs = JobManager(settings, database, processor)
+    drive_archives = DriveArchiveManager(settings, database, drive_archiver)
     drive_imports = DriveImportManager(
         settings,
         database,
@@ -578,13 +596,17 @@ def create_app(
         uploads.reconcile()
         jobs.start()
         drive_imports.start()
-        yield
-        drive_imports.shutdown()
-        jobs.shutdown()
+        drive_archives.start()
+        try:
+            yield
+        finally:
+            drive_archives.shutdown()
+            drive_imports.shutdown()
+            jobs.shutdown()
 
     app = FastAPI(
         title="Ping-Pong Auto Highlight",
-        version="1.4.2",
+        version="1.5.0",
         lifespan=lifespan,
         root_path=settings.root_path,
         docs_url=None,
@@ -598,6 +620,7 @@ def create_app(
     app.state.uploads = uploads
     app.state.jobs = jobs
     app.state.drive_imports = drive_imports
+    app.state.drive_archives = drive_archives
     app.state.bootstrap_admin = bootstrap_admin
 
     @app.middleware("http")
@@ -625,6 +648,9 @@ def create_app(
 
     def owner_scope(user: UserRecord) -> str | None:
         return None if user.role == "admin" else user.id
+
+    def archive_session(request: Request, user: UserRecord) -> str | None:
+        return user.id if getattr(request.state, "auth_session_id", None) else None
 
     def owned_upload(upload_id: str, user: UserRecord) -> UploadRecord:
         record = database.get_upload(upload_id, user_id=owner_scope(user))
@@ -930,7 +956,7 @@ def create_app(
         }
 
     @app.get("/api/config")
-    async def public_config(_user: AuthenticatedUser) -> dict[str, Any]:
+    async def public_config(request: Request, user: AuthenticatedUser) -> dict[str, Any]:
         return {
             "chunk_size": min(8 * 1024**2, settings.max_chunk_bytes),
             "max_upload_size": settings.max_upload_bytes,
@@ -940,6 +966,10 @@ def create_app(
             "reel_target_seconds": settings.reel_target_seconds,
             "clip_pre_roll_seconds": settings.clip_pre_roll_seconds,
             "clip_post_roll_seconds": settings.clip_post_roll_seconds,
+            "drive_archive_enabled": (
+                drive_archives.binding is not None and
+                archive_session(request, user) == settings.drive_archive_owner_id
+            ),
         }
 
     @app.get("/api/uploads")
@@ -1034,11 +1064,17 @@ def create_app(
         except (KeyError, ValueError) as exc:
             raise UploadError(400, "A valid Upload-Length header is required") from exc
         metadata = _metadata(request.headers.get("Upload-Metadata"))
+        archive_binding = (
+            drive_archives.binding
+            if archive_session(request, user) == settings.drive_archive_owner_id
+            else None
+        )
         record = uploads.create(
             metadata.get("filename", "video.mp4"),
             upload_length,
             metadata.get("filetype", "application/octet-stream"),
             user_id=user.id,
+            drive_archive_binding=archive_binding,
         )
         return Response(
             status_code=201,
@@ -1072,10 +1108,34 @@ def create_app(
     @app.get("/api/uploads/{upload_id}")
     async def get_upload(
         upload_id: str,
+        request: Request,
         user: AuthenticatedUser,
     ) -> dict[str, Any]:
         owned_upload(upload_id, user)
-        return _upload_payload(uploads.get(upload_id))
+        viewer = archive_session(request, user)
+        archive = database.get_drive_archive(upload_id, user_id=viewer) if viewer else None
+        return _upload_payload(uploads.get(upload_id), drive_archive=archive)
+
+    @app.post("/api/uploads/{upload_id}/drive-archive/retry", status_code=202)
+    async def retry_drive_archive(
+        upload_id: str,
+        request: Request,
+        user: AuthenticatedUser,
+    ) -> dict[str, Any]:
+        viewer = archive_session(request, user)
+        archive = database.get_drive_archive(upload_id, user_id=viewer) if viewer else None
+        if viewer is None or archive is None:
+            raise HTTPException(status_code=404, detail="Drive archive not found")
+        if drive_archives.binding is None or archive.binding != drive_archives.binding:
+            raise HTTPException(
+                status_code=409, detail="The configured Drive destination has changed",
+            )
+        database.retry_drive_archive(upload_id, binding=drive_archives.binding, user_id=viewer)
+        drive_archives.enqueue(upload_id)
+        updated = _drive_archive_payload(database.get_drive_archive(upload_id, user_id=viewer))
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Drive archive not found")
+        return updated
 
     @app.delete("/api/uploads/{upload_id}")
     async def delete_upload(
@@ -1124,6 +1184,7 @@ def create_app(
         )
         response_headers = _tus_headers(settings) | {"Upload-Offset": str(record.offset)}
         if job:
+            drive_archives.enqueue(record.id)
             response_headers["Upload-Job-Id"] = job.id
         return Response(status_code=204, headers=response_headers)
 
@@ -1132,6 +1193,7 @@ def create_app(
         *,
         include_owner: bool = False,
         drive_upload_ids: set[str] | None = None,
+        archive_viewer: str | None = None,
     ) -> dict[str, Any]:
         upload = database.get_upload(record.upload_id)
         owner = (
@@ -1144,13 +1206,20 @@ def create_app(
             if drive_upload_ids is not None and record.upload_id in drive_upload_ids
             else "upload"
         )
-        return _job_payload(
+        payload = _job_payload(
             record,
             upload=upload,
             owner=owner,
             source_type=source_type,
             root_path=settings.root_path,
         )
+        archive = (
+            database.get_drive_archive(record.upload_id, user_id=archive_viewer)
+            if archive_viewer and upload is not None and upload.user_id == archive_viewer
+            else None
+        )
+        payload["drive_archive"] = _drive_archive_payload(archive)
+        return payload
 
     @app.get("/api/jobs")
     async def list_jobs(
@@ -1175,6 +1244,7 @@ def create_app(
                     record,
                     include_owner=scope == "all" and user.role == "admin",
                     drive_upload_ids=drive_upload_ids,
+                    archive_viewer=archive_session(request, user),
                 )
                 for record in records
             ]
@@ -1190,6 +1260,7 @@ def create_app(
     @app.get("/api/jobs/{job_id}")
     async def get_job(
         job_id: str,
+        request: Request,
         user: AuthenticatedUser,
     ) -> dict[str, Any]:
         job = owned_job(job_id, user)
@@ -1202,11 +1273,13 @@ def create_app(
             job,
             include_owner=user.role == "admin",
             drive_upload_ids=drive_upload_ids,
+            archive_viewer=archive_session(request, user),
         )
 
     @app.post("/api/jobs/{job_id}/retry", status_code=202)
     async def retry_job(
         job_id: str,
+        request: Request,
         user: AuthenticatedUser,
     ) -> dict[str, Any]:
         owned_job(job_id, user)
@@ -1217,11 +1290,16 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         updated = database.get_job(job_id)
         assert updated is not None
-        return enriched_job_payload(updated, include_owner=user.role == "admin")
+        return enriched_job_payload(
+            updated,
+            include_owner=user.role == "admin",
+            archive_viewer=archive_session(request, user),
+        )
 
     @app.post("/api/jobs/{job_id}/reprocess", status_code=202)
     async def reprocess_job(
         job_id: str,
+        request: Request,
         user: AuthenticatedUser,
     ) -> dict[str, Any]:
         owned_job(job_id, user)
@@ -1232,7 +1310,11 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         updated = database.get_job(job_id)
         assert updated is not None
-        return enriched_job_payload(updated, include_owner=user.role == "admin")
+        return enriched_job_payload(
+            updated,
+            include_owner=user.role == "admin",
+            archive_viewer=archive_session(request, user),
+        )
 
     @app.delete("/api/jobs/{job_id}", status_code=204)
     async def delete_job(

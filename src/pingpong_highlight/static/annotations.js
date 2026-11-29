@@ -142,6 +142,7 @@ async function loadAnnotationWorkspaceList() {
 }
 
 function openAnnotationWorkspace(button) {
+  if (!isAdmin()) return;
   annotationWorkspaceJobId = button.dataset.jobId || "";
   if (!annotationWorkspaceJobId) return;
   annotationWorkspaceReturnFocus = button;

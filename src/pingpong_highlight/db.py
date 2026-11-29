@@ -84,6 +84,17 @@ class DriveImportRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class DriveArchiveRecord:
+    upload_id: str
+    binding: str
+    status: str
+    attempts: int
+    error: str | None
+    drive_file_id: str | None
+    updated_at: str
+
+
+@dataclass(frozen=True, slots=True)
 class UserRecord:
     id: str
     username: str
@@ -228,6 +239,21 @@ class Database:
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
+
+                CREATE TABLE IF NOT EXISTS drive_archives (
+                    upload_id TEXT PRIMARY KEY REFERENCES uploads(id) ON DELETE CASCADE,
+                    binding TEXT NOT NULL,
+                    status TEXT NOT NULL CHECK (
+                        status IN ('waiting', 'queued', 'archiving', 'archived', 'failed')
+                    ),
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    error TEXT,
+                    drive_file_id TEXT,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS drive_archives_status_idx
+                    ON drive_archives(status, updated_at);
 
                 CREATE TABLE IF NOT EXISTS annotations (
                     id TEXT PRIMARY KEY,
@@ -916,6 +942,7 @@ class Database:
         path: Path,
         *,
         user_id: str | None = None,
+        drive_archive_binding: str | None = None,
     ) -> UploadRecord:
         timestamp = _now()
         with self._lock, self._connect() as connection:
@@ -937,6 +964,14 @@ class Database:
                     timestamp,
                 ),
             )
+            if drive_archive_binding:
+                connection.execute(
+                    """
+                    INSERT INTO drive_archives (upload_id, binding, status, updated_at)
+                    VALUES (?, ?, 'waiting', ?)
+                    """,
+                    (upload_id, drive_archive_binding, timestamp),
+                )
         record = self.get_upload(upload_id)
         assert record is not None
         return record
@@ -1387,10 +1422,101 @@ class Database:
                 """,
                 (job_id, timestamp, upload_id),
             )
+            connection.execute(
+                """
+                UPDATE drive_archives SET status = 'queued', updated_at = ?
+                WHERE upload_id = ? AND status = 'waiting'
+                """,
+                (timestamp, upload_id),
+            )
             job_row = connection.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         job = self._job(job_row)
         assert job is not None
         return job
+
+    def get_drive_archive(
+        self, upload_id: str, *, user_id: str | None = None,
+    ) -> DriveArchiveRecord | None:
+        parameters = (upload_id,) if user_id is None else (upload_id, user_id)
+        owner_clause = "" if user_id is None else " AND uploads.user_id = ?"
+        with self._lock, self._connect() as connection:
+            row = connection.execute(
+                f"""
+                SELECT drive_archives.* FROM drive_archives
+                JOIN uploads ON uploads.id = drive_archives.upload_id
+                WHERE drive_archives.upload_id = ? AND drive_archives.status != 'waiting'
+                {owner_clause}
+                """,
+                parameters,
+            ).fetchone()
+        return DriveArchiveRecord(**dict(row)) if row is not None else None
+
+    def recover_drive_archives(self, binding: str | None) -> list[str]:
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE drive_archives SET status = 'failed', updated_at = ?,
+                    error = 'The configured Drive destination is unavailable or has changed'
+                WHERE status IN ('queued', 'archiving') AND binding != ?
+                """,
+                (_now(), binding or ""),
+            )
+            if binding is None:
+                return []
+            connection.execute(
+                """
+                UPDATE drive_archives SET status = 'queued', updated_at = ?
+                WHERE status = 'archiving' AND binding = ?
+                """,
+                (_now(), binding),
+            )
+            return [
+                row["upload_id"]
+                for row in connection.execute(
+                    """
+                    SELECT upload_id FROM drive_archives WHERE status = 'queued' AND binding = ?
+                    ORDER BY updated_at, upload_id
+                    """,
+                    (binding,),
+                ).fetchall()
+            ]
+
+    def claim_drive_archive(self, upload_id: str, *, binding: str) -> bool:
+        with self._lock, self._connect() as connection:
+            claimed = connection.execute(
+                """
+                UPDATE drive_archives SET status = 'archiving', error = NULL,
+                    attempts = attempts + 1, updated_at = ?
+                WHERE upload_id = ? AND binding = ? AND status = 'queued'
+                """,
+                (_now(), upload_id, binding),
+            ).rowcount
+        return claimed == 1
+
+    def retry_drive_archive(self, upload_id: str, *, binding: str, user_id: str) -> None:
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE drive_archives SET status = 'queued', error = NULL, updated_at = ?
+                WHERE upload_id = ? AND binding = ? AND status = 'failed'
+                AND EXISTS (SELECT 1 FROM uploads WHERE uploads.id = ? AND user_id = ?)
+                """,
+                (_now(), upload_id, binding, upload_id, user_id),
+            )
+
+    def finish_drive_archive(
+        self, upload_id: str, *, file_id: str | None = None, error: str | None = None,
+        expected_status: str = "archiving",
+    ) -> None:
+        status = "archived" if file_id else "failed"
+        with self._lock, self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE drive_archives SET status = ?, error = ?, drive_file_id = ?, updated_at = ?
+                WHERE upload_id = ? AND status = ?
+                """,
+                (status, error, file_id, _now(), upload_id, expected_status),
+            )
 
     def get_job(
         self,
@@ -1593,6 +1719,11 @@ class Database:
                 return None
             if job.status == "processing":
                 raise StateConflict("A processing job cannot be deleted")
+            if connection.execute(
+                "SELECT 1 FROM drive_archives WHERE upload_id = ? AND status = 'archiving'",
+                (job.upload_id,),
+            ).fetchone():
+                raise StateConflict("A video being archived to Drive cannot be deleted")
             upload_row = connection.execute(
                 "SELECT * FROM uploads WHERE id = ?", (job.upload_id,)
             ).fetchone()

@@ -26,7 +26,7 @@ function renderActivity(imports, uploads, jobs) {
     elements.uploadList.innerHTML = uploadViews.map(renderUpload).join("");
   }
 
-  const jobsSignature = JSON.stringify([i18n.language, jobs]);
+  const jobsSignature = JSON.stringify([i18n.language, isAdmin(), jobs]);
   if (jobsSignature !== lastJobsSignature) {
     lastJobsSignature = jobsSignature;
     renderJobs(jobs);

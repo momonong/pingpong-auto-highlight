@@ -3,13 +3,14 @@ const { chromium } = require('playwright');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { spawn } = require('node:child_process');
 const net = require('node:net');
 
 (async () => {
   const root = path.resolve(__dirname, '../..');
-  fs.mkdirSync(path.join(root, 'data'), {recursive: true});
-  const dir = fs.mkdtempSync(path.join(root, 'data/browser-test-'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'highlightcraft-desktop-test-'));
+  const prefix = process.env.HIGHLIGHTCRAFT_TEST_PREFIX || '';
   const browser = await chromium.launch({headless: true});
   let server;
   const errors = [];
@@ -43,7 +44,7 @@ const net = require('node:net');
         const value = probe.address().port; probe.close(() => resolve(value));
       });
     });
-    const url = `http://127.0.0.1:${port}`;
+    const url = `http://127.0.0.1:${port}${prefix}`;
     server = spawn(process.env.HIGHLIGHTCRAFT_TEST_PYTHON || 'python',
       [path.join(__dirname, 'server.py'), path.join(dir, 'state'), String(port), media],
       {cwd: root, windowsHide: true, env: {...process.env, PYTHONPATH: path.join(root, 'src')}});
@@ -58,13 +59,27 @@ const net = require('node:net');
     const context = await browser.newContext({locale: 'zh-TW', viewport: {width: 1440, height: 1000}});
     let page = await context.newPage();
     page.on('pageerror', error => errors.push(error.message));
-    await page.goto(url);
+    await page.route('**/static/mobile/latest.json', route => {
+      assert.equal(new URL(route.request().url()).pathname, `${prefix}/static/mobile/latest.json`);
+      return route.fulfill({json: {versionCode: 21, versionName: '0.2.1', apkUrl: 'highlightcraft-21.apk'}});
+    });
+    await page.goto(`${url}/`);
+    await page.locator('#loginView [data-mobile-download]').waitFor();
+    assert.equal(await page.locator('#loginView [data-mobile-download]').getAttribute('href'),
+      `${prefix}/static/mobile/highlightcraft-21.apk`);
+    assert.equal(await page.locator('#loginView [data-mobile-version]').innerText(), '版本 0.2.1');
+    assert.equal(await page.locator('h1:visible').count(), 1);
+    assert.equal(await page.locator('h1:visible').innerText(), '登入剪輯工作區');
+    assert.equal(await page.locator('.brand').getAttribute('href'), `${prefix}/`);
+    await page.screenshot({path: path.join(dir, 'login-desktop.png')});
     await page.locator('#loginUsername').fill('admin');
     await page.locator('#loginPassword').fill('browser-test-password');
     await page.locator('#loginButton').click();
     await page.locator('#appShell').waitFor({state: 'visible'});
     assert.equal(await page.locator('#addFootage').isVisible(), false);
     assert.equal(await page.locator('#adminPanel').isVisible(), false);
+    assert.equal(await page.locator('h1:visible').count(), 1);
+    assert.equal(await page.locator('h1:visible').innerText(), '我的影片');
     await page.waitForFunction(() => document.querySelector('#serviceStatus').dataset.state === 'online');
 
     // Real resumable upload: persist one chunk, lose subsequent responses, reload and resume.
@@ -104,10 +119,49 @@ const net = require('node:net');
     await card.locator('.result-panel > summary').click();
     await page.waitForFunction(() => !document.querySelector('#jobList source').hasAttribute('src'));
 
+    // Multiple picks are staged before consent and use separate TUS sessions.
+    const batch = ['比賽上半場.mp4', '比賽下半場.mp4'].map(name => ({
+      name, mimeType: 'video/mp4', buffer: fs.readFileSync(media),
+    }));
+    await page.locator('#videoInput').setInputFiles(batch);
+    assert.equal(await page.locator('#uploadSelection li').count(), 2);
+    assert.equal((await (await context.request.get(`${url}/api/uploads`)).json()).uploads.length, 0);
+    await page.locator('#uploadButton').click();
+    await page.getByText('2 支影片已排入剪輯', {exact: true}).waitFor({timeout: 20_000});
+    await page.waitForFunction(() => document.querySelectorAll('#jobList .job.completed').length === 3, null, {timeout: 20_000});
+    const batchJobs = (await (await context.request.get(`${url}/api/jobs?scope=mine`)).json()).jobs;
+    assert.equal(new Set(batchJobs.map(job => job.upload_id)).size, 3);
+
+    // Desktop archival UX consumes the new backend contract using controlled archive statuses.
+    let archiveStatus = 'failed';
+    const archivedJob = batchJobs.find(job => job.upload_id === originalUploadId);
+    const archivedJobCard = page.locator('[data-job-id="' + archivedJob.id + '"]');
+    await page.route('**/api/jobs?**', async route => {
+      const response = await route.fetch();
+      const payload = await response.json();
+      for (const job of payload.jobs) {
+        if (job.id === archivedJob.id) job.drive_archive = {status: archiveStatus, attempts: 1};
+      }
+      await route.fulfill({response, json: payload});
+    });
+    await page.route('**/api/uploads/*/drive-archive/retry', route => {
+      assert.equal(new URL(route.request().url()).pathname, `${prefix}/api/uploads/${originalUploadId}/drive-archive/retry`);
+      assert.equal(route.request().method(), 'POST');
+      archiveStatus = 'queued';
+      return route.fulfill({status: 202, json: {status: 'queued'}});
+    });
+    await page.locator('#refreshButton').click();
+    await archivedJobCard.locator('[data-retry-drive-archive]').click();
+    await page.locator('[data-job-id="' + archivedJob.id + '"] .job-archive[data-state="queued"]').waitFor();
+    await page.unroute('**/api/jobs?**');
+    await page.unroute('**/api/uploads/*/drive-archive/retry');
+
     // Real Drive API and pipeline handoff, with an explicitly synthetic downloader.
+    await page.locator('#openDriveButton').click();
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'driveUrl');
     await page.locator('#driveUrl').fill('https://drive.google.com/file/d/1AbCdEfGhIjKlMnOpQrStUvWxYz/view');
     await page.locator('#driveButton').click();
-    await page.waitForFunction(() => document.querySelectorAll('#jobList .job.completed').length === 2, {timeout: 20000});
+    await page.waitForFunction(() => document.querySelectorAll('#jobList .job.completed').length === 4, null, {timeout: 20000});
     await page.locator('[data-filter="active"]').click();
     assert.equal(await page.locator('#filterEmpty').isVisible(), true);
     await page.locator('[data-filter="all"]').click();
@@ -153,7 +207,7 @@ const net = require('node:net');
     await page.route('**/api/jobs?**', route => route.fulfill({status: 503, body: 'unavailable'}));
     await page.locator('#refreshButton').click();
     await page.waitForFunction(() => !document.querySelector('#activityNotice').hidden);
-    assert.equal(await page.locator('#jobList .job').count(), 2);
+    assert.equal(await page.locator('#jobList .job').count(), 4);
     await page.unroute('**/api/jobs?**');
     await page.waitForFunction(() => document.querySelector('#activityNotice').hidden);
 
@@ -164,7 +218,7 @@ const net = require('node:net');
     await page.close();
     page = await mobileContext.newPage();
     page.on('pageerror', error => errors.push(error.message));
-    await page.goto(url);
+    await page.goto(`${url}/`);
     await page.locator('#appShell').waitFor({state: 'visible'});
     assert.equal(await page.locator('#serviceStatus').isVisible(), true);
     assert.equal(await page.locator('[data-view="annotations"]').isVisible(), false);
@@ -187,7 +241,7 @@ const net = require('node:net');
     await page.setViewportSize({width: 320, height: 740});
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({result: 'PASS', artifacts: dir, checks: ['desktop/mobile', 'resume after reload', 'playback/download', 'Drive fixture', 'admin/annotations', 'offline/503/malformed health', 'stale progress/recovery', 'language', 'account isolation']}));
+    console.log(JSON.stringify({result: 'PASS', artifacts: dir, checks: ['desktop/mobile', 'prefixed Android feed', 'batch intake', 'Drive archive UX fixture', 'resume after reload', 'playback/download', 'Drive fixture', 'admin/annotations', 'offline/503/malformed health', 'stale progress/recovery', 'language', 'account isolation']}));
     await context.close();
     await mobileContext.close();
   } finally {

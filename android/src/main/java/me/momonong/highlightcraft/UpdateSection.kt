@@ -5,7 +5,6 @@ import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageInstaller
-import androidx.core.net.toUri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -14,7 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -22,7 +22,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -42,12 +42,12 @@ import kotlinx.coroutines.withContext
 internal sealed interface UpdateState {
     data object Idle : UpdateState
     data object Checking : UpdateState
-    data object Unpublished : UpdateState
     data object Current : UpdateState
     data object Installed : UpdateState
+    data object Unpublished : UpdateState
     data class Available(val release: UpdateRelease) : UpdateState
     data class Downloading(val release: UpdateRelease) : UpdateState
-    data class Failed(val message: String, val release: UpdateRelease? = null) : UpdateState
+    data class Failed(val message: String) : UpdateState
     data class Ready(
         val apk: VerifiedUpdate,
         val allowed: Boolean,
@@ -58,7 +58,12 @@ internal sealed interface UpdateState {
 
 internal enum class UpdateSystemAction { PREPARING, SETTINGS, INSTALLER }
 
-internal class UpdateViewModel(application: Application) : AndroidViewModel(application) {
+internal class UpdateViewModel(
+    application: Application,
+    private val readRelease: suspend () -> UpdateRelease?,
+) : AndroidViewModel(application) {
+    constructor(application: Application) : this(application, UpdateClient(application.packageName)::check)
+
     private val installer = UpdateInstaller(application)
     private val cache = UpdatePackageStore(application.cacheDir, installer::verify)
     private val packageName = application.packageName
@@ -69,22 +74,37 @@ internal class UpdateViewModel(application: Application) : AndroidViewModel(appl
         viewModelScope.launch(Dispatchers.IO) { cache.removeExpired() }
     }
 
-    fun check(base: String) {
-        work(UpdateState.Checking) {
-            latest(UpdateClient(base, packageName).check())
+    fun check() = work(UpdateState.Checking) {
+        val release = readRelease()
+        when {
+            release == null -> UpdateState.Unpublished
+            release.versionCode <= BuildConfig.VERSION_CODE -> UpdateState.Current
+            else -> UpdateState.Available(release)
         }
     }
 
-    fun download(base: String, release: UpdateRelease) {
-        val retry = state.value is UpdateState.Failed
-        work(UpdateState.Downloading(release), release) {
-            val client = UpdateClient(base, packageName)
-            val result = latest(if (retry) client.check() else release)
-            if (result is UpdateState.Available && result.release == release) {
-                val allowed = installer.canInstall()
-                UpdateState.Ready(client.download(release, cache), allowed)
-            } else {
-                result
+    fun download(release: UpdateRelease) = work(UpdateState.Downloading(release)) {
+        val allowed = installer.canInstall()
+        UpdateState.Ready(UpdateClient(packageName).download(release, cache), allowed)
+    }
+
+    private fun work(busy: UpdateState, block: suspend () -> UpdateState) {
+        val current = state.value
+        if (current == UpdateState.Checking || current is UpdateState.Downloading || current is UpdateState.Ready) return
+        state.value = busy
+        viewModelScope.launch {
+            state.value = try {
+                block()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: UpdateFailure) {
+                UpdateState.Failed(error.message.orEmpty())
+            } catch (_: IOException) {
+                UpdateState.Failed(if (busy == UpdateState.Checking)
+                    "無法連上更新服務，請檢查網路後重試。"
+                else "無法完成下載，請檢查網路與儲存空間後重試。")
+            } catch (_: Exception) {
+                UpdateState.Failed("無法完成更新，請稍後重試。")
             }
         }
     }
@@ -116,13 +136,13 @@ internal class UpdateViewModel(application: Application) : AndroidViewModel(appl
             } catch (error: UpdateFailure) {
                 if (installer.canInstall()) {
                     ready.apk.file.delete()
-                    state.value = UpdateState.Failed(error.message.orEmpty(), ready.apk.release)
+                    state.value = UpdateState.Failed(error.message.orEmpty())
                 } else {
                     state.value = ready.copy(allowed = false, notice = "請先允許此來源安裝 App。")
                 }
             } catch (_: IOException) {
                 ready.apk.file.delete()
-                state.value = UpdateState.Failed("無法讀取更新檔，請重新下載。", ready.apk.release)
+                state.value = UpdateState.Failed("無法讀取更新檔，請重新下載。")
             } catch (_: Exception) {
                 state.value = ready.copy(notice = "無法啟動安裝，請稍後再試。")
             }
@@ -150,37 +170,6 @@ internal class UpdateViewModel(application: Application) : AndroidViewModel(appl
         if (ready.pending != UpdateSystemAction.INSTALLER) ready.apk.file.delete()
     }
 
-    private fun latest(release: UpdateRelease?): UpdateState = when {
-        release == null -> UpdateState.Unpublished
-        release.versionCode <= BuildConfig.VERSION_CODE -> UpdateState.Current
-        else -> UpdateState.Available(release)
-    }
-
-    private fun work(
-        working: UpdateState,
-        release: UpdateRelease? = null,
-        run: suspend () -> UpdateState,
-    ) {
-        if (state.value is UpdateState.Checking || state.value is UpdateState.Downloading ||
-            state.value is UpdateState.Ready
-        ) return
-        state.value = working
-        viewModelScope.launch {
-            state.value = try {
-                run()
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: UpdateFailure) {
-                UpdateState.Failed(error.message.orEmpty(), release)
-            } catch (_: IOException) {
-                val message = if (release == null) "無法連上更新服務，請檢查網路後再試。"
-                    else "無法完成下載，請檢查網路與儲存空間後再試。"
-                UpdateState.Failed(message, release)
-            } catch (_: Exception) {
-                UpdateState.Failed("無法完成更新，請稍後重試。", release)
-            }
-        }
-    }
 }
 
 internal fun installationNotice(resultCode: Int, result: Intent?): String? {
@@ -195,109 +184,50 @@ internal fun installationNotice(resultCode: Int, result: Intent?): String? {
 }
 
 @Composable
-fun UpdateSection(base: String? = null) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("應用程式更新", style = MaterialTheme.typography.titleMedium)
-        Text("目前版本 ${BuildConfig.VERSION_NAME}")
-        if (BuildConfig.DRIVE_UPDATE_FILE_ID.isNotEmpty()) {
-            DriveUpdateButton(BuildConfig.DRIVE_UPDATE_FILE_ID)
-        }
-        if (!base.isNullOrBlank()) WorkspaceUpdateSection(base)
-    }
-}
-
-@Composable
-private fun DriveUpdateButton(fileId: String) {
-    val context = LocalContext.current
-    var openFailed by rememberSaveable { mutableStateOf(false) }
-    Button(
-        onClick = {
-            val uri = "https://drive.google.com/file/d/$fileId/view?usp=drivesdk".toUri()
-            val intent = Intent(Intent.ACTION_VIEW, uri)
-                .addCategory(Intent.CATEGORY_BROWSABLE)
-            openFailed = try {
-                context.startActivity(intent)
-                false
-            } catch (_: ActivityNotFoundException) {
-                true
-            } catch (_: SecurityException) {
-                true
-            }
-        },
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Text("在 Google Drive 開啟更新")
-    }
-    if (openFailed) {
-        Text(
-            "無法開啟 Google Drive。請確認手機上有可開啟 HTTPS 網址的應用程式。",
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            color = MaterialTheme.colorScheme.error,
-            style = MaterialTheme.typography.bodySmall,
-        )
-    } else {
-        Text(
-            "使用有存取權的 Google 帳號開啟 Drive，下載 APK 後依 Android 指示安裝。",
-            style = MaterialTheme.typography.bodySmall,
-        )
-    }
-}
-
-@Composable
-private fun WorkspaceUpdateSection(base: String) {
-    val updater: UpdateViewModel = viewModel(key = "highlightcraft-update:$base")
+internal fun UpdateSection(updater: UpdateViewModel = viewModel(), compact: Boolean = false) {
     val state by updater.status.collectAsStateWithLifecycle()
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    val system = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         updater.onSystemReturn(it.resultCode, it.data)
     }
-    val current = state
-    val release = when (current) {
-        is UpdateState.Available -> current.release
-        is UpdateState.Downloading -> current.release
-        is UpdateState.Failed -> current.release
-        is UpdateState.Ready -> current.apk.release
-        else -> null
+    TextButton(onClick = {
+        open = true
+        if (state !is UpdateState.Ready && state !is UpdateState.Available) updater.check()
+    }, modifier = Modifier.semantics { if (compact) contentDescription = "應用程式更新" }) {
+        Text(if (compact) "更新" else "應用程式更新")
     }
+    if (!open) return
+    val close = { open = false }
+    val current = state
     val message = when (current) {
-        UpdateState.Idle, is UpdateState.Available -> null
-        UpdateState.Checking -> "正在檢查更新…"
-        UpdateState.Unpublished -> "工作區尚未提供更新。"
-        UpdateState.Current -> "工作區目前沒有更高版本。"
+        UpdateState.Idle, UpdateState.Checking -> "正在檢查官方更新…"
+        UpdateState.Unpublished -> "官方更新尚未提供。"
+        UpdateState.Current -> "目前已是最新發布版本。"
         UpdateState.Installed -> "Android 已完成安裝。"
-        is UpdateState.Downloading -> "正在下載並驗證更新…"
+        is UpdateState.Available -> "新版 ${current.release.versionName} 可下載（${byteLabel(current.release.sizeBytes)}）。"
+        is UpdateState.Downloading -> "正在下載並驗證 ${current.release.versionName}…"
         is UpdateState.Failed -> current.message
         is UpdateState.Ready -> current.notice ?: when {
-            current.pending == UpdateSystemAction.PREPARING -> "正在驗證安裝檔…"
-            current.allowed -> "已驗證更新檔，安裝時由 Android 確認。"
-            else -> "Android 需要允許此來源才能安裝更新。"
+            current.pending == UpdateSystemAction.PREPARING -> "正在核對安裝檔與簽章…"
+            current.allowed -> "已驗證版本 ${current.apk.release.versionName}，安裝時請在 Android 確認。"
+            else -> "已驗證版本 ${current.apk.release.versionName}。首次安裝需允許 HighlightCraft 安裝更新。"
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        release?.let { Text("工作區提供的版本 ${it.versionName}") }
-        message?.let { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) }
+    AlertDialog(onDismissRequest = close, title = { Text("版本更新") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("目前版本 ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.titleMedium)
+            Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            if (current == UpdateState.Checking || current is UpdateState.Downloading ||
+                current is UpdateState.Ready && current.pending == UpdateSystemAction.PREPARING
+            ) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+    }, confirmButton = {
         when (current) {
-            UpdateState.Checking, is UpdateState.Downloading -> LinearProgressIndicator(Modifier.fillMaxWidth())
-            UpdateState.Installed -> Unit
-            is UpdateState.Available -> Button(onClick = { updater.download(base, current.release) }) {
-                Text("下載更新")
-            }
-            is UpdateState.Ready -> Button(
-                onClick = { updater.requestInstallation { launcher.launch(it) } },
-                enabled = current.pending == null,
-            ) {
-                Text(if (current.allowed) "安裝更新" else "前往設定")
-            }
-            is UpdateState.Failed -> {
-                val retry = current.release
-                Button(onClick = {
-                    if (retry == null) updater.check(base) else updater.download(base, retry)
-                }) {
-                    Text(if (retry == null) "重新檢查" else "重新下載")
-                }
-            }
-            else -> OutlinedButton(onClick = { updater.check(base) }) {
-                Text(if (current == UpdateState.Idle) "檢查工作區更新" else "重新檢查工作區")
-            }
+            is UpdateState.Available -> Button(onClick = { updater.download(current.release) }) { Text("下載更新") }
+            is UpdateState.Failed -> Button(onClick = updater::check) { Text("重試") }
+            is UpdateState.Ready -> Button(onClick = { updater.requestInstallation { system.launch(it) } },
+                enabled = current.pending == null) { Text(if (current.allowed) "安裝更新" else "允許安裝") }
+            else -> Unit
         }
-    }
+    }, dismissButton = { TextButton(onClick = close) { Text("關閉") } })
 }

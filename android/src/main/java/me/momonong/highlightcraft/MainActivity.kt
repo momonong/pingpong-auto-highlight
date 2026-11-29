@@ -63,10 +63,27 @@ class MainActivity : ComponentActivity() {
             CraftTheme {
                 StudioApp(state, hinge, StudioActions(
                     pick = { selectVideo.launch(IntakeIntents.openVideo()) },
+                    saveToDrive = { keys ->
+                        val visible = studio.screen.value.films.associateBy { it.key }
+                        try {
+                            val originals = keys.distinct().map { key ->
+                                requireNotNull(visible[key]?.driveOriginal) { "此影片已移除或正在傳送，請再確認清單。" }
+                            }
+                            startActivity(sendOriginalsToDrive(this, originals))
+                            studio.handedToDrive()
+                        } catch (_: ActivityNotFoundException) {
+                            studio.notifyError("手機上找不到 Google Drive，請先安裝或啟用 Google Drive。")
+                        } catch (error: Exception) {
+                            studio.notifyError(error.message ?: "無法將原片交給 Google Drive。")
+                        }
+                    },
                     connect = studio::connect, disconnect = studio::disconnect, refresh = studio::refresh,
                     connectCloud = studio::connectCloud, verifyCloudCode = studio::verifyCloudCode,
                     requestCloudCode = studio::requestCloudCode, cancelCloudLogin = studio::cancelCloudLogin,
                     submit = { id -> askNotifications(); studio.submit(id) },
+                    submitBatch = { ids -> askNotifications(); studio.submitAll(ids) },
+                    retryArchive = studio::retryArchive,
+                    openArchive = { id -> openWorkspace("https://drive.google.com/file/d/$id/view") },
                     remove = studio::removeDraft, discard = studio::discard, transfer = { id, pause ->
                         if (!pause) askNotifications()
                         studio.transfer(id, pause)
@@ -112,7 +129,7 @@ class MainActivity : ComponentActivity() {
             try {
                 val sources = IntakeIntents.fromShare(intent, key)
                 if (sources.isEmpty()) studio.notifyError("這次分享沒有可讀取的影片，請使用「選取手機影片」。")
-                else studio.receive(sources, fromShare = true)
+                else studio.receive(sources)
             }
             catch (e: Exception) { studio.notifyError(e.message ?: "無法讀取這次分享，請從相簿重新選取。") }
         }

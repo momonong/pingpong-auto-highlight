@@ -5,6 +5,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <queries>
+        <package android:name="com.google.android.apps.docs"/>
         <intent><action android:name="android.intent.action.INSTALL_PACKAGE"/>
             <data android:scheme="content" android:mimeType="application/vnd.android.package-archive"/></intent>
     </queries>
@@ -31,6 +32,8 @@
             </intent-filter>
         </activity>
         <service android:name=".TransferService" android:exported="false" android:foregroundServiceType="dataSync"/>
+        <provider android:name=".OriginalVideoProvider" android:authorities="${applicationId}.originals"
+            android:exported="false" android:grantUriPermissions="true"/>
         <provider android:name=".UpdateFileProvider" android:authorities="${applicationId}.updates"
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths"/>

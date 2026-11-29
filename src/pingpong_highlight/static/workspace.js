@@ -4,6 +4,7 @@ let libraryFilter = "all";
 const workspaceNav = document.querySelector("#workspaceNav");
 const addFootage = document.querySelector("#addFootage");
 const addVideoButton = document.querySelector("#addVideoButton");
+const openDriveButton = document.querySelector("#openDriveButton");
 const activityNotice = document.querySelector("#activityNotice");
 
 function setActivityNotice(key) {
@@ -20,11 +21,20 @@ function resetWorkspace() {
   applyLibraryFilter();
 }
 
-function openAddFootage() {
-  setWorkspaceView("library");
+function openAddFootage(focus = null) {
+  if (workspaceView !== "library") setWorkspaceView("library");
   addFootage.hidden = false;
   addVideoButton.setAttribute("aria-expanded", "true");
-  addFootage.scrollIntoView({ behavior: "smooth", block: "start" });
+  if (focus) {
+    focus.focus({ preventScroll: true });
+    addFootage.scrollIntoView({ block: "nearest" });
+  }
+}
+
+function closeAddFootage() {
+  addFootage.hidden = true;
+  addVideoButton.setAttribute("aria-expanded", "false");
+  addVideoButton.focus({ preventScroll: true });
 }
 
 function updateWorkspaceAccess() {
@@ -34,6 +44,11 @@ function updateWorkspaceAccess() {
     button.setAttribute("aria-pressed", String(button.dataset.view === workspaceView));
   }
   document.querySelector(".workspace").hidden = workspaceView !== "library";
+  document.querySelector(".workspace-actions").hidden = workspaceView !== "library";
+  document.querySelector("#workspaceLead").hidden = workspaceView !== "library";
+  setText(document.querySelector("#workspaceTitle"), {
+    library: "workspace.title", annotations: "workspace.annotate", admin: "workspace.admin",
+  }[workspaceView]);
   elements.adminPanel.hidden = workspaceView !== "admin" || !isAdmin();
   elements.annotationDevBlock.hidden = workspaceView !== "annotations" || !isAdmin();
 }
@@ -53,6 +68,7 @@ function applyLibraryFilter() {
   let visible = 0;
   let total = 0;
   for (const list of lists) {
+    let groupVisible = false;
     for (const card of list.children) {
       total += 1;
       const failed = card.classList.contains("failed");
@@ -61,18 +77,26 @@ function applyLibraryFilter() {
         (libraryFilter === "failed" && failed) ||
         (libraryFilter === "ready" && ready) ||
         (libraryFilter === "active" && !failed && !ready));
-      if (!card.hidden) visible += 1;
+      if (!card.hidden) {
+        visible += 1;
+        groupVisible = true;
+      }
     }
+    list.closest(".library-group").hidden = !groupVisible;
   }
   document.querySelector("#filterEmpty").hidden = !total || visible > 0;
 }
 
 addVideoButton.addEventListener("click", () => {
-  if (addFootage.hidden || workspaceView !== "library") openAddFootage();
-  else {
-    addFootage.hidden = true;
-    addVideoButton.setAttribute("aria-expanded", "false");
-  }
+  if (addFootage.hidden) openAddFootage(addFootage);
+  else closeAddFootage();
+});
+openDriveButton.addEventListener("click", () => openAddFootage(elements.driveUrl));
+document.querySelector("#closeIntakeButton").addEventListener("click", closeAddFootage);
+document.querySelector("#accountSettingsButton").addEventListener("click", () => {
+  elements.accountSecurity.open = true;
+  elements.accountSecurity.scrollIntoView({ block: "nearest" });
+  elements.currentPassword.focus({ preventScroll: true });
 });
 workspaceNav.addEventListener("click", (event) => {
   const button = event.target.closest("[data-view]");

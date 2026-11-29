@@ -94,10 +94,9 @@ function renderResultPanel(result, jobId, sourceName) {
     : "";
 
   const open = expandedResultJobIds.has(jobId) ? " open" : "";
-  return `<a class="quick-download" href="${escapeHtml(downloadUrl)}" download>${t("result.downloadMp4")}</a><details class="result-panel" data-result-job-id="${escapeHtml(jobId)}"${open}>
+  return `<div class="job-reel"><a class="quick-download" href="${escapeHtml(downloadUrl)}" download>${t("result.downloadMp4")}</a><details class="result-panel" data-result-job-id="${escapeHtml(jobId)}"${open}>
     <summary class="reel-heading">
       <span class="sr-only">${escapeHtml(t("result.srLabel", { source: sourceName }))}</span>
-      <span class="reel-heading-copy"><span>BEST POINTS REEL</span><b>${escapeHtml(reel.name)}</b></span>
       <span class="reel-toggle-label"><span class="reel-toggle-closed">${t("workspace.play")}</span><span class="reel-toggle-open">${t("result.collapse")}</span></span>
       <i class="reel-toggle-icon" aria-hidden="true"></i>
     </summary>
@@ -115,7 +114,7 @@ function renderResultPanel(result, jobId, sourceName) {
         <div class="downloads">${pointLinks}${analysisLink}</div>
       </details>
     </div>
-  </details>`;
+  </details></div>`;
 }
 
 
@@ -169,6 +168,46 @@ function renderJobControls(job, { admin = false } = {}) {
   </div>`;
 }
 
+const driveArchiveStatus = {
+  queued: "desktop.archiveQueued",
+  archiving: "desktop.archiveArchiving",
+  archived: "desktop.archiveArchived",
+  failed: "desktop.archiveFailed",
+};
+
+function renderDriveArchive(job) {
+  const archive = job.drive_archive;
+  if (!archive || !Object.hasOwn(driveArchiveStatus, archive.status)) return "";
+  const retry = archive.status === "failed" && job.upload_id
+    ? `<button class="text-button" type="button" data-retry-drive-archive="${escapeHtml(job.upload_id)}">${t("desktop.archiveRetry")}</button>`
+    : "";
+  const error = archive.status === "failed" && archive.error
+    ? `<span class="job-archive-error">${escapeHtml(archive.error)}</span>` : "";
+  return `<div class="job-archive" data-state="${archive.status}"><span>${t(driveArchiveStatus[archive.status])}</span>${retry}${error}<span class="archive-feedback" role="status" hidden></span></div>`;
+}
+
+async function retryDriveArchive(button) {
+  const generation = authGeneration;
+  const message = button.closest(".job-archive").querySelector(".archive-feedback");
+  button.disabled = true;
+  message.hidden = true;
+  try {
+    await apiFetch(`/api/uploads/${encodeURIComponent(button.dataset.retryDriveArchive)}/drive-archive/retry`, {
+      method: "POST",
+    });
+    if (!sessionIsCurrent(generation)) return;
+    setText(message, "desktop.archiveQueued");
+    message.hidden = false;
+    await loadActivity();
+  } catch (error) {
+    if (!(await handleAuthorizationError(error, generation)) && sessionIsCurrent(generation)) {
+      setText(message, "desktop.archiveRetryError");
+      message.hidden = false;
+      button.disabled = false;
+    }
+  }
+}
+
 function renderJob(job, { admin = false } = {}) {
   const jobId = String(job.id);
   const result = job.result;
@@ -188,14 +227,14 @@ function renderJob(job, { admin = false } = {}) {
   const details = job.error
     ? escapeHtml(job.error)
     : result
-      ? pointCount
-        ? t(pointCount === 1 ? "job.summaryPoints.one" : "job.summaryPoints.other", {
-          count: pointCount,
-        })
-        : t("job.summaryNoPoints")
-      : escapeHtml(jobStage(job));
+      ? pointCount ? "" : t("job.summaryNoPoints")
+      : "";
   const stats = result
     ? `<div class="job-stats"><span>${t(pointCount === 1 ? "job.statPoints.one" : "job.statPoints.other", { count: `<b>${pointCount}</b>` })}</span>${summary.reel_duration ? `<span>${t("job.statReel", { duration: `<b>${formatDuration(summary.reel_duration)}</b>` })}</span>` : ""}<span>${t("job.statSource", { duration: `<b>${formatDuration(result.media?.duration)}</b>` })}</span></div>`
+    : "";
+  const archive = admin ? "" : renderDriveArchive(job);
+  const review = !admin && isAdmin() && job.status === "completed"
+    ? `<div class="result-actions review-actions"><button class="text-button" type="button" data-annotation-launch data-job-id="${escapeHtml(jobId)}" data-source-name="${escapeHtml(filename)}">${t("annotation.open")}</button><a href="${HC.url(`/static/review/index.html?job=${encodeURIComponent(jobId)}`)}">${t("annotation.assistedReview")}</a></div>`
     : "";
   const resultPanel = result ? renderResultPanel(result, jobId, filename) : "";
   const progressBar =
@@ -204,10 +243,13 @@ function renderJob(job, { admin = false } = {}) {
       : "";
   return `<article class="job ${escapeHtml(job.status)}" data-job-id="${escapeHtml(jobId)}">
     <div class="job-title"><strong title="${escapeHtml(filename)}">${escapeHtml(filename)}</strong><span class="status ${escapeHtml(job.status)}">${statusText}</span></div>
-    <p class="job-detail">${details}</p>
-    ${progressBar}${stats}${resultPanel}
-    ${job.status === "failed" ? `<button type="button" data-job-action="retry" data-job-id="${escapeHtml(jobId)}">${t("job.retry")}</button>` : ""}
-    <details class="job-more"><summary>${t("workspace.more")}</summary>${renderJobControls(job, { admin })}</details>
+    <div class="job-facts">${details ? `<p class="job-detail">${details}</p>` : ""}${progressBar}${stats}${archive}</div>
+    ${resultPanel}
+    <div class="job-tools">
+      ${review}
+      ${job.status === "failed" ? `<button type="button" data-job-action="retry" data-job-id="${escapeHtml(jobId)}">${t("job.retry")}</button>` : ""}
+      <details class="job-more"><summary>${t("workspace.more")}</summary>${renderJobControls(job, { admin })}</details>
+    </div>
   </article>`;
 }
 
@@ -281,7 +323,7 @@ function renderJobs(jobs) {
 
   jobs.forEach((job, index) => {
     const jobId = String(job.id);
-    const signature = JSON.stringify([i18n.language, job]);
+    const signature = JSON.stringify([i18n.language, isAdmin(), job]);
     liveJobIds.add(jobId);
     if (job.status === "completed" && job.result) expandableJobIds.add(jobId);
 

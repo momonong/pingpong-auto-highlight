@@ -17,8 +17,8 @@ import okhttp3.ResponseBody
 
 internal const val VERIFIED_UPDATE_DIRECTORY = "highlightcraft-updates"
 
-internal class UpdateClient(base: String, private val packageName: String) {
-    private val endpoints = UpdateEndpoints(base)
+internal class UpdateClient(private val packageName: String) {
+    private val endpoints = UpdateEndpoints(OFFICIAL_UPDATE_BASE)
 
     suspend fun check(): UpdateRelease? =
         get(endpoints.latest, "application/json", onMissing = { null }) { body ->
@@ -130,4 +130,5 @@ internal class UpdatePackageStore(
             directory.listFiles()?.filter { it.lastModified() < expiry }?.forEach(File::delete)
         }
     }
+
 }
