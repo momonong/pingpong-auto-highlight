@@ -1,0 +1,455 @@
+package me.momonong.highlightcraft
+
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.Base64
+import java.util.concurrent.TimeUnit
+import okhttp3.Call
+import okhttp3.ConnectionPool
+import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import okio.BufferedSink
+
+data class CraftJob(
+    val id: String,
+    val filename: String,
+    val status: String,
+    val progress: Double,
+    val stage: String?,
+    val error: String?,
+    val previewFilename: String? = null,
+)
+
+data class CraftImport(
+    val id: String,
+    val filename: String?,
+    val status: String,
+    val error: String?,
+    val size: Long?,
+    val offset: Long,
+)
+
+class CraftApiException(val statusCode: Int, message: String) : IOException(message)
+
+class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean = false) {
+    private val workspace = ApiWorkspace(startingBase, allowLoopbackHttp)
+    val base: String get() = workspace.base
+
+    fun login(username: String, password: String): CraftSession {
+        require(username.isNotBlank() && password.isNotEmpty()) { "請輸入帳號和密碼。" }
+        val input = JsonObject().apply {
+            addProperty("username", username.trim())
+            addProperty("password", password)
+        }
+        val session = request("/api/auth/login", 200, method = "POST", body = input.jsonBody()) { response ->
+            val login = response.payload()
+            val cookie = loginCookie(response)
+            sessionFrom(login, cookie.name, cookie.value, cookie.expiresAt)
+        }
+        return me(session)
+    }
+
+    fun me(session: CraftSession): CraftSession =
+        request("/api/auth/me", 200, session = session) { response ->
+            val verified = sessionFrom(
+                response.payload(), session.cookieName, session.cookieValue, session.expiresAt,
+            )
+            if (verified.userId != session.userId) {
+                throw IOException("登入帳號與伺服器回傳的身分不符。")
+            }
+            verified
+        }
+
+    fun logout(session: CraftSession) {
+        request("/api/auth/logout", 204, method = "POST", session = session, body = EMPTY_BODY) {}
+    }
+
+    fun recentJobs(session: CraftSession, limit: Int = 30): List<CraftJob> {
+        require(limit in 1..100)
+        return request("/api/jobs?scope=mine&limit=$limit", 200, session = session) { response ->
+            response.payload().items("jobs").mapNotNull { item ->
+                if (item.text("user_id") != session.userId) return@mapNotNull null
+                val progress = item.get("progress")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
+                    ?.asDouble?.takeIf { it.isFinite() } ?: 0.0
+                CraftJob(
+                    id = item.id("id"),
+                    filename = item.text("filename") ?: "影片",
+                    status = item.requiredText("status"),
+                    progress = progress,
+                    stage = item.text("stage"),
+                    error = item.text("error"),
+                    previewFilename = item.previews().firstOrNull(),
+                )
+            }
+        }
+    }
+
+    fun downloadPreview(
+        session: CraftSession,
+        jobId: String,
+        filename: String,
+        destination: File,
+        onProgress: (Long, Long?) -> Unit = { _, _ -> },
+    ) {
+        require(API_ENTITY_ID.matches(jobId) && PREVIEW_NAME.matches(filename)) { "影片檔名或工作編號無效。" }
+        val job = request("/api/jobs/$jobId", 200, session = session) { it.payload() }
+        if (job.text("user_id") != session.userId || job.text("id") != jobId || filename !in job.previews()) {
+            throw IOException("目前帳號無法下載這個成品。")
+        }
+        val target = destination.absoluteFile
+        val folder = target.parentFile ?: throw IOException("無法找到手機上的影片暫存空間。")
+        if (!folder.isDirectory && !folder.mkdirs()) throw IOException("無法建立手機上的影片暫存空間。")
+        // A preview is optional. Budget currently free bytes without evicting other caches.
+        @Suppress("UsableSpace")
+        val available = (folder.usableSpace - PREVIEW_SPACE_RESERVE).coerceAtLeast(0)
+        val limit = minOf(available, MAX_PREVIEW_SIZE)
+        if (limit == 0L) throw IOException("手機沒有足夠空間暫存成品。")
+        val temporary = File.createTempFile("highlightcraft-preview-", ".part", folder)
+        try {
+            request("/api/jobs/$jobId/files/$filename", 200, session = session) { response ->
+                val mediaType = response.body.contentType()
+                if (mediaType?.type != "video" && mediaType?.toString() != "application/octet-stream") {
+                    throw IOException("伺服器沒有回傳可播放的影片。")
+                }
+                val length = response.body.contentLength().takeIf { it >= 0 }
+                if (length != null && length !in 1..limit) {
+                    throw IOException("成品超過手機可用的暫存容量。")
+                }
+                var received = 0L
+                response.body.byteStream().use { input ->
+                    FileOutputStream(temporary).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (true) {
+                            val bytes = input.read(buffer)
+                            if (bytes == -1) break
+                            received += bytes
+                            if (received > limit) throw IOException("成品超過手機可用的暫存容量。")
+                            output.write(buffer, 0, bytes)
+                            onProgress(received, length)
+                        }
+                    }
+                }
+                if (received == 0L || (length != null && received != length)) {
+                    throw IOException("下載未完成，請重新開啟影片。")
+                }
+            }
+            if (!temporary.renameTo(target)) throw IOException("無法儲存暫存成品。")
+        } finally {
+            temporary.delete()
+        }
+    }
+
+    fun importDrive(session: CraftSession, url: String): CraftImport {
+        val link = url.trim()
+        require(link.isNotEmpty() && link.length <= 2048) { "請輸入 Google Drive 影片連結。" }
+        val input = JsonObject().apply { addProperty("url", link) }
+        return try {
+            request("/api/drive-imports", 202, method = "POST", session = session, body = input.jsonBody()) {
+                it.payload().driveImport()
+            }
+        } catch (error: CraftApiException) {
+            if (error.statusCode < 500) throw error
+            throw IOException("未能確認匯入是否已送達，請先重新整理匯入清單。", error)
+        } catch (error: IOException) {
+            throw IOException("未能確認匯入是否已送達，請先重新整理匯入清單。", error)
+        }
+    }
+
+    fun driveImports(session: CraftSession): List<CraftImport> =
+        request("/api/drive-imports?scope=mine", 200, session = session) { response ->
+            response.payload().items("imports").map { it.driveImport() }
+        }
+
+    internal fun transferEndpoint(session: CraftSession, cancellation: ApiCancellation): TransferEndpoint =
+        object : TransferEndpoint {
+            override fun chunkSize(size: Long): Int =
+                request("/api/config", 200, session = session, cancellation = cancellation) { response ->
+                    val config = response.payload()
+                    val maxSize = config.integer("max_upload_size")
+                    if (size !in 1..maxSize) {
+                        throw IOException("影片超過工作區的上傳大小限制（$maxSize bytes）。")
+                    }
+                    val limit = config.integer("chunk_size")
+                    if (limit <= 0) throw IOException("伺服器的分塊大小設定無效。")
+                    minOf(limit, MAX_CHUNK_SIZE).toInt()
+                }
+
+            override fun create(item: TransferItem): String {
+                if (!session.owns(item.base, item.userId)) throw IOException("這筆上傳不屬於目前帳號。")
+                val metadata = "filename ${encode(item.filename)},filetype ${encode(item.mimeType)}"
+                val headers = TUS_HEADERS + mapOf(
+                    "Upload-Length" to item.size.toString(),
+                    "Upload-Metadata" to metadata,
+                )
+                try {
+                    return request("/api/uploads", 201, "POST", session, headers, EMPTY_BODY, cancellation) {
+                        val id = workspace.uploadId(it.header("Location")
+                            ?: throw IOException("伺服器沒有回傳上傳位置。"))
+                        if (it.longHeader("Upload-Length") != item.size || it.longHeader("Upload-Offset") != 0L) {
+                            throw IOException("伺服器回傳的上傳長度或起始位移無效。")
+                        }
+                        id
+                    }
+                } catch (error: CraftApiException) {
+                    if (error.statusCode in REJECTED_CREATES) {
+                        throw TransferCreateRejected(error.message.orEmpty(), error)
+                    }
+                    throw error
+                }
+            }
+
+            override fun inspect(id: String): TransferOffset =
+                request(uploadPath(id), 200, "HEAD", session, TUS_HEADERS, cancellation = cancellation) {
+                    TransferOffset(it.longHeader("Upload-Length"), it.longHeader("Upload-Offset"))
+                }
+
+            override fun patch(id: String, offset: Long, bytes: ByteArray): TransferPatch {
+                val checksum = Base64.getEncoder().encodeToString(
+                    MessageDigest.getInstance("SHA-256").digest(bytes),
+                )
+                val headers = TUS_HEADERS + mapOf(
+                    "Upload-Offset" to offset.toString(),
+                    "Upload-Checksum" to "sha256 $checksum",
+                )
+                return request(
+                    uploadPath(id), 204, "PATCH", session, headers, bytes.toRequestBody(CHUNK_TYPE), cancellation,
+                ) {
+                    val jobId = it.header("Upload-Job-Id")
+                    if (jobId != null && !API_ENTITY_ID.matches(jobId)) {
+                        throw IOException("伺服器回傳的工作編號無效。")
+                    }
+                    TransferPatch(it.longHeader("Upload-Offset"), jobId)
+                }
+            }
+
+            override fun completedJob(id: String, size: Long): String =
+                request(uploadPath(id), 200, session = session, cancellation = cancellation) {
+                    val upload = it.payload()
+                    if (upload.id("id") != id || upload.integer("size") != size ||
+                        upload.integer("offset") != size
+                    ) {
+                        throw IOException("伺服器尚未確認這筆上傳完成。")
+                    }
+                    upload.id("job_id")
+                }
+        }
+
+    private fun loginCookie(response: Response): Cookie {
+        val now = System.currentTimeMillis()
+        val url = workspace.endpoint("/api/auth/me").toHttpUrl()
+        val candidates = response.headers("Set-Cookie").mapNotNull { Cookie.parse(response.request.url, it) }
+            .filter { it.httpOnly && it.hostOnly && it.expiresAt > now && it.matches(url) }
+        val path = url.encodedPath.removeSuffix("api/auth/me")
+        val expectedName = if (path == "/") {
+            "pingpong_session"
+        } else {
+            val hash = MessageDigest.getInstance("SHA-256").digest(path.trimEnd('/').encodeToByteArray())
+            "pingpong_session_" + hash.take(6).joinToString("") { "%02x".format(it) }
+        }
+        return candidates.singleOrNull { it.name == expectedName } ?: candidates.singleOrNull()
+            ?: throw IOException("登入回覆缺少可驗證的工作區登入憑證。")
+    }
+
+    private fun sessionFrom(
+        user: JsonObject,
+        cookieName: String,
+        cookieValue: String,
+        expiresAt: Long,
+    ): CraftSession {
+        if (user.get("active")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean != true) {
+            throw IOException("伺服器沒有確認帳號已啟用。")
+        }
+        val username = user.requiredText("username")
+        return CraftSession(
+            base = base,
+            userId = user.id("id"),
+            username = username,
+            displayName = user.text("display_name") ?: username,
+            cookieName = cookieName,
+            cookieValue = cookieValue,
+            expiresAt = expiresAt,
+        )
+    }
+
+    private fun uploadPath(id: String): String {
+        if (!API_ENTITY_ID.matches(id)) throw IOException("上傳編號無效。")
+        return "/api/uploads/$id"
+    }
+
+    private fun <T> request(
+        path: String,
+        expected: Int,
+        method: String = "GET",
+        session: CraftSession? = null,
+        headers: Map<String, String> = emptyMap(),
+        body: RequestBody? = null,
+        cancellation: ApiCancellation? = null,
+        read: (Response) -> T,
+    ): T {
+        if (session != null && (session.cloud != null || session.base != base)) {
+            throw IOException("登入憑證不屬於這個工作區。")
+        }
+        val request = Request.Builder().url(workspace.endpoint(path)).method(method, body?.singleAttempt())
+            .header("Accept", "application/json")
+            .header("Cache-Control", "no-store")
+        headers.forEach { (name, value) -> request.header(name, value) }
+        if (session != null) request.header("Cookie", session.cookieHeader)
+        val call = CLIENT.newCall(request.build())
+        cancellation?.track(call)
+        try {
+            return call.execute().use { response ->
+                if (response.code != expected) throw response.apiError()
+                read(response)
+            }
+        } finally {
+            cancellation?.untrack(call)
+        }
+    }
+
+    private fun Response.apiError(): CraftApiException {
+        val fallback = when (code) {
+            401 -> "登入失敗或登入已過期。"
+            403 -> "目前帳號沒有執行此操作的權限。"
+            404 -> "伺服器找不到這筆資料或此功能。"
+            429 -> "伺服器收到過多請求，請稍後重試。"
+            in 300..399 -> "工作區網址發生重新導向，請使用服務的正式 HTTPS 網址。"
+            else -> "伺服器回傳 HTTP $code。"
+        }
+        val detail = if (code in 400..499) {
+            try {
+                payload().text("detail")?.take(300)
+            } catch (_: IOException) {
+                null
+            }
+        } else null
+        return CraftApiException(code, detail ?: fallback)
+    }
+
+    private fun Response.longHeader(name: String): Long =
+        header(name)?.toLongOrNull() ?: throw IOException("伺服器沒有回傳有效的上傳資訊。")
+
+    private fun Response.payload(): JsonObject {
+        val source = body.source()
+        if (source.request(MAX_JSON_SIZE + 1)) throw IOException("伺服器回覆過大。")
+        return try {
+            JsonParser.parseString(source.readUtf8()).asJsonObject
+        } catch (error: RuntimeException) {
+            throw IOException("伺服器回覆格式無效。", error)
+        }
+    }
+
+    private fun JsonObject.driveImport() = CraftImport(
+        id = id("id"),
+        filename = text("filename"),
+        status = requiredText("status"),
+        error = text("error"),
+        size = get("size")?.takeIf { !it.isJsonNull }?.let { integer("size") },
+        offset = integer("offset"),
+    )
+
+    private fun JsonObject.previews(): List<String> {
+        val result = get("result")?.takeIf { it.isJsonObject }?.asJsonObject
+        val files = result?.get("files")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
+        return files.mapNotNull { entry ->
+            val file = entry.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            val name = file.text("name")?.takeIf(PREVIEW_NAME::matches) ?: return@mapNotNull null
+            val reel = file.text("kind") == "reel" || name == "best_points_reel.mp4"
+            name to reel
+        }.sortedByDescending { it.second }.map { it.first }
+    }
+
+    private fun JsonObject.jsonBody() = toString().toRequestBody(JSON_TYPE)
+
+    private fun JsonObject.items(key: String): List<JsonObject> {
+        val array = get(key)?.takeIf { it.isJsonArray }?.asJsonArray
+            ?: throw IOException("伺服器回覆的清單格式無效。")
+        return array.map {
+            if (!it.isJsonObject) throw IOException("伺服器回覆的清單格式無效。")
+            it.asJsonObject
+        }
+    }
+
+    private fun JsonObject.text(key: String): String? =
+        get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+            ?.asString?.takeIf { it.isNotBlank() }
+
+    private fun JsonObject.requiredText(key: String): String =
+        text(key) ?: throw IOException("伺服器回覆缺少必要資訊。")
+
+    private fun JsonObject.id(key: String): String =
+        requiredText(key).takeIf { API_ENTITY_ID.matches(it) }
+            ?: throw IOException("伺服器回覆的編號無效。")
+
+    private fun JsonObject.integer(key: String): Long =
+        get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asString?.toLongOrNull()
+            ?: throw IOException("伺服器回覆的數值無效。")
+
+    private fun encode(value: String) = Base64.getEncoder().encodeToString(value.encodeToByteArray())
+
+    private fun RequestBody.singleAttempt(): RequestBody {
+        val original = this
+        return object : RequestBody() {
+            override fun contentType() = original.contentType()
+            override fun contentLength() = original.contentLength()
+            override fun writeTo(sink: BufferedSink) = original.writeTo(sink)
+            override fun isOneShot() = true
+        }
+    }
+
+    companion object {
+        const val DEFAULT_BASE = ""
+        private const val MAX_CHUNK_SIZE = 4 * 1024 * 1024L
+        private const val MAX_JSON_SIZE = 8 * 1024 * 1024L
+        private const val MAX_PREVIEW_SIZE = 1024 * 1024 * 1024L
+        private const val PREVIEW_SPACE_RESERVE = 32 * 1024 * 1024L
+        private val PREVIEW_NAME = Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,175}\\.mp4", RegexOption.IGNORE_CASE)
+        private val TUS_HEADERS = mapOf("Tus-Resumable" to "1.0.0")
+        private val REJECTED_CREATES = setOf(400, 401, 403, 404, 405, 412, 413, 415, 422, 429)
+        private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val CHUNK_TYPE = "application/offset+octet-stream".toMediaType()
+        private val EMPTY_BODY = ByteArray(0).toRequestBody()
+        private val CLIENT = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
+            .writeTimeout(45, TimeUnit.SECONDS)
+            .connectionPool(ConnectionPool(3, 2, TimeUnit.MINUTES))
+            .build()
+    }
+}
+
+internal class ApiCancellation {
+    @Volatile var cancelled: Boolean = false
+        private set
+    private var activeCall: Call? = null
+
+    @Synchronized fun track(call: Call) {
+        ensureActive()
+        activeCall = call
+    }
+
+    @Synchronized fun untrack(call: Call) {
+        if (activeCall === call) activeCall = null
+    }
+
+    @Synchronized fun cancel() {
+        cancelled = true
+        activeCall?.cancel()
+    }
+
+    fun ensureActive() {
+        if (cancelled) throw IOException("上傳已暫停。")
+    }
+}
