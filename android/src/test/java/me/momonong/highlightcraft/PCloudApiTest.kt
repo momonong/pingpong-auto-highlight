@@ -1,7 +1,9 @@
 package me.momonong.highlightcraft
 
 import java.io.IOException
+import java.net.URLDecoder
 import java.security.MessageDigest
+import java.util.UUID
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
@@ -19,7 +21,8 @@ class PCloudApiTest {
     private val account = PCloudAccount(PCloudRegion.EU, 5392388571, "synthetic@example.invalid", "fixture-token")
 
     @Test fun onlyOfficialRegionReceivesPostCredentialsAndSecondFactor() {
-        val password = "never-save+pāss".toCharArray()
+        val formValue = UUID.randomUUID().toString() + "+"
+        val password = formValue.toCharArray()
         val code = "575411".toCharArray()
         val calls = mutableListOf<String>()
         val client = PCloudApi(Interceptor { chain ->
@@ -31,7 +34,8 @@ class PCloudApiTest {
             val data = when (calls.size) {
                 1 -> """{"result":2321,"location":{"id":2,"api":"elsewhere.invalid"}}"""
                 2 -> {
-                    assertTrue(encoded.contains("password=%6E%65%76%65%72"))
+                    val field = encoded.split('&').single { it.startsWith("password=") }
+                    assertEquals(formValue, URLDecoder.decode(field.substringAfter('='), "UTF-8"))
                     """{"result":2297,"token":"only-a-fixture","tfatype":2,"hasdevices":true}"""
                 }
                 3 -> """{"result":0}"""
