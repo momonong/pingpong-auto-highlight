@@ -43,9 +43,12 @@ class MainActivity : ComponentActivity() {
         }
     }
     private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private lateinit var documentSaver: HighlightDocumentSaver
     private var shareRequest = ""
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        documentSaver = HighlightDocumentSaver(this, studio)
+        documentSaver.restore(savedInstanceState)
         enableEdgeToEdge()
         shareRequest = savedInstanceState?.getString("shareRequest") ?: IntakeIntents.newRequestId()
         handleShare(intent, shareRequest)
@@ -96,13 +99,20 @@ class MainActivity : ComponentActivity() {
                         val url = if (session?.cloud != null) state.cloudFolderUrl ?: session.cloud.privateWebUrl else session?.base
                         openWorkspace(url)
                     }, preview = studio::preview, releasePlayback = studio::releasePlayback, earlierJobs = studio::loadEarlierJobs,
-                    shareHighlights = { film, clips, progress ->
-                        val prepared = studio.shareHighlights(film, clips, progress)
+                    exportHighlights = { film, clips, destination, progress ->
+                        val session = requireNotNull(studio.screen.value.workspaceSession) { "請先登入剪輯工作區。" }
+                        val prepared = studio.prepareHighlights(film, clips, progress)
                         try {
-                            startActivity(prepared.chooser)
+                            when (destination) {
+                                HighlightDestination.Share -> startActivity(prepared.chooser)
+                                HighlightDestination.Save -> documentSaver.launch(prepared.file, prepared.displayName, session)
+                            }
                         } catch (failure: Exception) {
                             prepared.discard()
-                            if (failure is ActivityNotFoundException) error("這支手機無法開啟系統分享選單。")
+                            if (failure is ActivityNotFoundException) error(
+                                if (destination == HighlightDestination.Save) "這支手機無法開啟系統檔案選擇器。"
+                                else "這支手機無法開啟系統分享選單。"
+                            )
                             throw failure
                         }
                     },
@@ -125,6 +135,7 @@ class MainActivity : ComponentActivity() {
         handleShare(intent, shareRequest)
     }
     override fun onSaveInstanceState(outState: Bundle) {
+        documentSaver.saveState(outState)
         outState.putString("shareRequest", shareRequest)
         super.onSaveInstanceState(outState)
     }

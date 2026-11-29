@@ -233,6 +233,7 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
     fun receiveLink(link: String) { state.update { it.copy(incomingLink=link, openSharedDrive=true) } }
     fun openedSharedDrive() { state.update { it.copy(openSharedDrive=false) } }
     fun notifyError(message: String) { state.update { it.copy(error = message) } }
+    fun highlightSaved() { state.update { it.copy(message = "影片已儲存。") } }
     fun handedToDrive() { state.update { it.copy(message = "已交給 Google Drive App。請在 Drive 確認帳號、資料夾與上傳結果。") } }
     private fun composeFilms() {
         val session = state.value.session
@@ -572,7 +573,7 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
         playbackCopy = null
     }
 
-    suspend fun shareHighlights(film: Film, names: List<String>, progress: (String) -> Unit): PreparedHighlightShare {
+    suspend fun prepareHighlights(film: Film, names: List<String>, progress: (String) -> Unit): PreparedHighlightShare {
         val session = requireNotNull(state.value.workspaceSession) { "請先登入剪輯工作區。" }
         val job = requireNotNull(jobs.firstOrNull { it.id == film.id }) { "這場比賽已不在影片庫。" }
         val wanted = names.toSet()
@@ -583,20 +584,18 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
         try {
             val result = mediaRequest { cancellation ->
                 val api = CraftApi(session.base)
-                var index = 0
-                prepareHighlightShare(app, job.filename, clips) { clip, file ->
-                    scope.ensureActive()
-                    check(state.value.session == session) { "已切換帳號。" }
-                    index++
-                    val label = "正在準備影片 $index / ${clips.size}"
-                    progress(label)
-                    api.downloadPreview(session, job.id, clip.filename, file, cancellation) { bytes, total ->
+                prepareHighlightShare(app, job.filename, clips) { file ->
+                    fun checkOwner() {
                         scope.ensureActive()
-                        check(state.value.session == session) { "已切換帳號。" }
-                        if (total != null && total > 0) progress("$label · ${bytes * 100 / total}%")
+                        check(state.value.workspaceSession == session) { "已切換帳號。" }
                     }
-                    scope.ensureActive()
-                    check(state.value.session == session) { "已切換帳號。" }
+                    checkOwner()
+                    progress(if (clips.size > 1) "正在合成 ${clips.size} 球…" else "正在準備影片…")
+                    api.downloadHighlights(session, job.id, clips.map { it.filename }, file, cancellation) { bytes, total ->
+                        checkOwner()
+                        if (total != null && total > 0) progress("正在下載影片 · ${bytes * 100 / total}%")
+                    }
+                    checkOwner()
                 }.also { prepared = it }
             }
             check(state.value.session == session) { "已切換帳號。" }

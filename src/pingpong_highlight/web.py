@@ -3,15 +3,19 @@ from __future__ import annotations
 import base64
 import hashlib
 import ipaddress
+import logging
 import math
 import mimetypes
 import os
+import re
 import secrets
 import shutil
+import stat
+import tempfile
 import threading
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -23,9 +27,11 @@ from urllib.parse import quote
 import anyio
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from starlette._utils import get_route_path
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.requests import ClientDisconnect
+from starlette.types import Receive, Scope, Send
 
 from pingpong_highlight.auth import (
     generate_session_token,
@@ -54,6 +60,12 @@ from pingpong_highlight.drive import (
 )
 from pingpong_highlight.drive_archive import DriveArchiveManager, DriveArchiver
 from pingpong_highlight.jobs import JobManager
+from pingpong_highlight.pipeline.media import (
+    MAX_SELECTED_REEL_BYTES,
+    MediaError,
+    SelectedReelTooLarge,
+    build_selected_reel,
+)
 from pingpong_highlight.pipeline.processor import HighlightProcessor
 from pingpong_highlight.uploads import UploadError, UploadStore
 
@@ -65,6 +77,17 @@ MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 1024
 LOGIN_WINDOW_SECONDS = 10.0
 LOGIN_ATTEMPT_LIMIT = 10
+SELECTED_REEL_BUILD_SECONDS = 90
+SELECTED_REEL_SEND_SECONDS = 600
+SELECTED_REEL_REQUEST_BYTES = 16 * 1024
+SELECTED_REEL_CONCURRENCY = 2
+SELECTED_REEL_TEMP_PREFIX = ".selected-reel-"
+SELECTED_REEL_STALE_SECONDS = SELECTED_REEL_BUILD_SECONDS + SELECTED_REEL_SEND_SECONDS + 600
+POINT_FILENAME = re.compile(
+    r"(?:(?:point|highlight)_([0-9]+)_rank_[0-9]+|clip_([0-9]+))\.mp4",
+    re.IGNORECASE,
+)
+logger = logging.getLogger(__name__)
 
 
 class LoginRateLimiter:
@@ -126,8 +149,9 @@ def _login_client_address(request: Request, *, proxy_provider: str) -> str:
         return direct
 
 
-async def _stream_file_range(path: Path, start: int, end: int) -> AsyncIterator[bytes]:
-    async with await anyio.open_file(path, "rb") as media_file:
+async def _stream_file_range(path: Path, start: int, end: int) -> AsyncGenerator[bytes, None]:
+    media_file = await anyio.open_file(path, "rb")
+    try:
         await media_file.seek(start)
         remaining = end - start
         while remaining > 0:
@@ -136,6 +160,9 @@ async def _stream_file_range(path: Path, start: int, end: int) -> AsyncIterator[
                 break
             remaining -= len(chunk)
             yield chunk
+    finally:
+        with anyio.CancelScope(shield=True):
+            await media_file.aclose()
 
 
 def _parse_media_range(value: str, file_size: int) -> tuple[int, int]:
@@ -215,6 +242,109 @@ class MediaFileResponse(StreamingResponse):
             headers=headers,
             media_type=media_type,
         )
+
+
+class SelectedReelResponse(StreamingResponse):
+    def __init__(self, path: Path, release: Callable[[], None]) -> None:
+        self._release = release
+        size = path.stat().st_size
+        self._chunks = _stream_file_range(path, 0, size)
+        super().__init__(
+            self._chunks,
+            media_type="video/mp4",
+            headers={
+                "Cache-Control": MEDIA_CACHE_CONTROL,
+                "Content-Length": str(size),
+                "Content-Disposition": 'attachment; filename="selected_points_reel.mp4"',
+            },
+        )
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            with anyio.move_on_after(SELECTED_REEL_SEND_SECONDS):
+                await super().__call__(scope, receive, send)
+        except ClientDisconnect:
+            pass
+        finally:
+            try:
+                with anyio.CancelScope(shield=True):
+                    await self._chunks.aclose()
+            finally:
+                self._release()
+
+
+class SelectedReelRequest(BaseModel):
+    filenames: list[Annotated[str, Field(min_length=1, max_length=128)]] = Field(
+        min_length=1, max_length=100
+    )
+
+
+async def _selected_reel_request(request: Request) -> SelectedReelRequest:
+    if request.headers.get("content-type", "").split(";", 1)[0].strip() != "application/json":
+        raise HTTPException(status_code=415, detail="A JSON selection is required")
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > SELECTED_REEL_REQUEST_BYTES:
+            raise HTTPException(status_code=413, detail="Selection request is too large")
+        data.extend(chunk)
+    try:
+        selection = SelectedReelRequest.model_validate_json(data)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail="Select between 1 and 100 point files") from exc
+    if len(selection.filenames) != len(set(selection.filenames)):
+        raise HTTPException(status_code=422, detail="Select each point once")
+    return selection
+
+
+def _selected_clip_paths(job: JobRecord, outputs_dir: Path, filenames: list[str]) -> list[Path]:
+    allowed = {
+        item.get("name")
+        for item in (job.result or {}).get("files", [])
+        if item.get("kind") in {"point", "clip", None}
+    }
+    job_dir = outputs_dir.resolve() / job.id
+    if job_dir.is_symlink():
+        raise HTTPException(status_code=404, detail="Result file not found")
+
+    ordered: dict[int, Path] = {}
+    total_bytes = 0
+    for filename in filenames:
+        match = POINT_FILENAME.fullmatch(filename)
+        if filename not in allowed or match is None:
+            raise HTTPException(status_code=404, detail="Result point file not found")
+        number = int(match[1] or match[2])
+        if number < 1 or number in ordered:
+            raise HTTPException(status_code=422, detail="Select each point once")
+        path = job_dir / filename
+        if path.is_symlink() or not path.is_file():
+            raise HTTPException(status_code=404, detail="Result file not found")
+        try:
+            total_bytes += path.stat().st_size
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="Result file not found") from exc
+        if total_bytes > MAX_SELECTED_REEL_BYTES:
+            raise HTTPException(status_code=413, detail="The selected clips exceed the size limit")
+        ordered[number] = path
+    return [ordered[number] for number in sorted(ordered)]
+
+
+async def _watch_reel_disconnect(request: Request, scope: anyio.CancelScope) -> None:
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+    scope.cancel()
+
+
+def _discard_stale_selected_reels(work_dir: Path) -> None:
+    cutoff = time.time() - SELECTED_REEL_STALE_SECONDS
+    for path in work_dir.glob(f"{SELECTED_REEL_TEMP_PREFIX}*"):
+        try:
+            info = path.lstat()
+            if stat.S_ISDIR(info.st_mode) and info.st_mtime < cutoff:
+                shutil.rmtree(path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            logger.warning("Could not remove stale selected reel directory %s", path.name)
 
 
 class DriveImportRequest(BaseModel):
@@ -570,6 +700,7 @@ def create_app(
     login_rate_limiter = LoginRateLimiter()
     login_hash_limiter = anyio.CapacityLimiter(2)
     login_pending_slots = threading.BoundedSemaphore(4)
+    selected_reel_slots = anyio.Semaphore(SELECTED_REEL_CONCURRENCY)
     invalid_login_password_hash = hash_password(secrets.token_urlsafe(32))
 
     async def run_password_work(function: Callable[..., Any], *args: Any) -> Any:
@@ -591,6 +722,7 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         database.delete_expired_sessions()
+        _discard_stale_selected_reels(settings.work_dir)
         cleanup.discard_obsolete_previous_artifacts()
         cleanup.drain()
         uploads.reconcile()
@@ -606,7 +738,7 @@ def create_app(
 
     app = FastAPI(
         title="Ping-Pong Auto Highlight",
-        version="1.5.0",
+        version="1.6.0",
         lifespan=lifespan,
         root_path=settings.root_path,
         docs_url=None,
@@ -688,7 +820,7 @@ def create_app(
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
-        return {"status": "ok"}
+        return {"status": "ok", "version": app.version}
 
     @app.get("/api/maintenance/active-work")
     async def maintenance_active_work(request: Request) -> dict[str, Any]:
@@ -710,6 +842,7 @@ def create_app(
                 or summary.queued_count
                 or summary.processing_count
                 or active_imports
+                or selected_reel_slots.value < SELECTED_REEL_CONCURRENCY
             ),
             "jobs": {
                 "queued": summary.queued_count,
@@ -1440,6 +1573,72 @@ def create_app(
         if not database.delete_annotation(job.upload_id, annotation_id):
             raise HTTPException(status_code=404, detail="Annotation not found")
         return Response(status_code=204)
+
+    @app.post("/api/jobs/{job_id}/selected-reel", response_class=SelectedReelResponse)
+    async def selected_reel(job_id: str, request: Request, user: AuthenticatedUser) -> Response:
+        job = owned_job(job_id, user)
+        if job.status != "completed" or not job.result:
+            raise HTTPException(status_code=409, detail="The job has no completed result")
+        try:
+            selection = await _selected_reel_request(request)
+        except ClientDisconnect:
+            return Response(status_code=499)
+        paths = _selected_clip_paths(job, settings.outputs_dir, selection.filenames)
+        try:
+            selected_reel_slots.acquire_nowait()
+        except anyio.WouldBlock as exc:
+            raise HTTPException(
+                status_code=503,
+                detail="Selected reels are busy; try again shortly",
+                headers={"Retry-After": "5"},
+            ) from exc
+
+        directory = None
+        response = None
+
+        def release() -> None:
+            try:
+                if directory is not None:
+                    directory.cleanup()
+            finally:
+                selected_reel_slots.release()
+
+        try:
+            if selected_reel_slots.value == SELECTED_REEL_CONCURRENCY - 1:
+                _discard_stale_selected_reels(settings.work_dir)
+            directory = tempfile.TemporaryDirectory(
+                dir=settings.work_dir, prefix=SELECTED_REEL_TEMP_PREFIX
+            )
+            destination = Path(directory.name) / "selected_points_reel.mp4"
+            failure = None
+            with anyio.CancelScope() as disconnected:
+                async with anyio.create_task_group() as tasks:
+                    tasks.start_soon(_watch_reel_disconnect, request, disconnected)
+                    try:
+                        with anyio.fail_after(SELECTED_REEL_BUILD_SECONDS):
+                            await build_selected_reel(paths, destination)
+                    except (MediaError, OSError, TimeoutError) as exc:
+                        failure = exc
+                    finally:
+                        tasks.cancel_scope.cancel()
+            if disconnected.cancel_called:
+                return Response(status_code=499)
+
+            # A retry/reprocess can replace the job's directory while FFmpeg reads it.
+            current_job = owned_job(job_id, user)
+            if current_job.status != "completed" or current_job.updated_at != job.updated_at:
+                raise HTTPException(status_code=409, detail="The job changed during reel creation")
+            if isinstance(failure, TimeoutError):
+                raise HTTPException(status_code=504, detail="Creating the selected reel timed out")
+            if isinstance(failure, SelectedReelTooLarge):
+                raise HTTPException(status_code=413, detail=str(failure))
+            if failure is not None:
+                raise HTTPException(status_code=500, detail="Could not create the selected reel")
+            response = SelectedReelResponse(destination, release)
+            return response
+        finally:
+            if response is None:
+                release()
 
     @app.get("/api/jobs/{job_id}/files/{filename}")
     async def download_file(

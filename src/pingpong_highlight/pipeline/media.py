@@ -2,20 +2,29 @@ from __future__ import annotations
 
 import ctypes
 import json
+import math
 import os
 import shutil
 import subprocess
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import BinaryIO
+
+import anyio
 
 from pingpong_highlight.pipeline.models import MediaInfo
 
 MAX_PLAYBACK_FPS = 30.0
 MP4_STREAMING_MOVFLAGS = "+faststart+negative_cts_offsets"
+MAX_SELECTED_REEL_BYTES = 1024**3
 
 
 class MediaError(RuntimeError):
+    pass
+
+
+class SelectedReelTooLarge(MediaError):
     pass
 
 
@@ -419,14 +428,18 @@ def export_clip(source: Path, destination: Path, start: float, end: float) -> No
     raise MediaError("Could not export highlight clip. " + " | ".join(errors))
 
 
-def concatenate_clips(clips: list[Path], destination: Path, manifest: Path) -> None:
-    if not clips:
-        return
+def _write_concat_manifest(clips: list[Path], manifest: Path) -> None:
     lines = []
     for clip in clips:
         escaped = clip.resolve().as_posix().replace("'", "'\\''")
         lines.append(f"file '{escaped}'")
     manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def concatenate_clips(clips: list[Path], destination: Path, manifest: Path) -> None:
+    if not clips:
+        return
+    _write_concat_manifest(clips, manifest)
     result = _run(
         [
             "ffmpeg",
@@ -484,11 +497,16 @@ def _point_reel_command(
     with_audio: bool,
     encoder: str,
     use_nvdec: bool = False,
+    selected_audio: list[tuple[float | None, float]] | None = None,
 ) -> list[str]:
     command = ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y"]
+    if selected_audio is not None:
+        command.extend(["-nostdin", "-xerror", "-filter_complex_threads", "2"])
     for clip in clips:
         if use_nvdec:
             command.extend(["-hwaccel", "cuda"])
+        if selected_audio is not None:
+            command.extend(["-threads", "1", "-protocol_whitelist", "file", "-f", "mov"])
         command.extend(["-i", str(clip)])
 
     filters: list[str] = []
@@ -503,11 +521,21 @@ def _point_reel_command(
             f"setsar=1,format=yuv420p[v{index}]"
         )
         if with_audio:
-            filters.append(
-                f"[{index}:a:0]aresample=48000,"
-                "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                f"asetpts=PTS-STARTPTS[a{index}]"
-            )
+            audio_format = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
+            if selected_audio is None:
+                audio = f"[{index}:a:0]aresample=48000,{audio_format},asetpts=PTS-STARTPTS"
+            else:
+                offset, duration = selected_audio[index]
+                if offset is None:
+                    audio = "anullsrc=r=48000:cl=stereo"
+                else:
+                    # Anchor the first decoded audio sample to this clip's video timeline.
+                    audio = (
+                        f"[{index}:a:0]asetpts=PTS-STARTPTS+({offset:.6f})/TB,"
+                        "aresample=48000:first_pts=0"
+                    )
+                audio += f",{audio_format},apad,atrim=duration={duration:.6f}"
+            filters.append(f"{audio}[a{index}]")
 
     video_label, audio_label = _append_hard_cut_concat(
         filters,
@@ -532,13 +560,16 @@ def _point_reel_command(
     command.extend(["-pix_fmt", "yuv420p"])
     if with_audio:
         command.extend(["-c:a", "aac", "-b:a", "192k"])
+    ending = ["-shortest"]
+    if selected_audio is not None:
+        ending = ["-threads", "2", "-fs", str(MAX_SELECTED_REEL_BYTES)]
     command.extend(
         [
             "-r",
             fps_value,
             "-movflags",
             MP4_STREAMING_MOVFLAGS,
-            "-shortest",
+            *ending,
             str(destination),
         ]
     )
@@ -597,6 +628,200 @@ def build_point_reel(
         destination.unlink(missing_ok=True)
         errors.append(f"{encoder}: {result.stderr.strip()}")
     raise MediaError("Could not build point reel. " + " | ".join(errors))
+
+
+@dataclass(frozen=True, slots=True)
+class _SelectedClip:
+    video: dict
+    audio: dict | None
+    container: dict
+    duration: float
+    copy_signature: list[dict] | None
+
+    def audio_offset(self) -> float | None:
+        if self.audio is None:
+            return None
+        video_start = _media_number(self.video, "start_time")
+        audio_start = _media_number(self.audio, "start_time")
+        audio_duration = _media_number(self.audio, "duration")
+        offset = (
+            audio_start - video_start
+            if video_start is not None and audio_start is not None
+            else 0.0
+        )
+        if offset >= self.duration or (audio_duration is not None and offset + audio_duration <= 0):
+            return None
+        return offset
+
+
+def _media_number(fields: dict, name: str) -> float | None:
+    try:
+        value = float(fields.get(name, ""))
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def _selected_timeline_aligned(clip: _SelectedClip, *, frame_tolerance: float = 0.0) -> bool:
+    fields = [clip.container]
+    tolerance = max(0.005, frame_tolerance)
+    if clip.audio is not None:
+        sample_rate = _media_number(clip.audio, "sample_rate") or 48000
+        tolerance = max(tolerance, 2 * 1024 / sample_rate)
+        fields.append(clip.audio)
+    video_start = _media_number(clip.video, "start_time")
+    if video_start is None or _media_number(clip.video, "duration") is None:
+        return False
+    video_end = video_start + clip.duration
+    for stream in fields:
+        start = _media_number(stream, "start_time")
+        duration = _media_number(stream, "duration")
+        if (
+            start is None or duration is None or duration <= 0
+            or abs(start - video_start) > tolerance
+            or abs(start + duration - video_end) > tolerance
+        ):
+            return False
+    return True
+
+
+async def _run_selected_reel_command(command: list[str]) -> subprocess.CompletedProcess[bytes]:
+    flags, startupinfo = _startup_info()
+    return await anyio.run_process(
+        command,
+        stdin=subprocess.DEVNULL,
+        check=False,
+        creationflags=flags,
+        startupinfo=startupinfo,
+    )
+
+
+async def _probe_selected_clip(path: Path) -> _SelectedClip:
+    # Matching codec initialization bytes and time bases are required for a safe stream copy.
+    signature_fields = (
+        "codec_type,codec_name,profile,level,width,height,pix_fmt,sample_aspect_ratio,"
+        "field_order,color_range,color_space,color_transfer,color_primaries,time_base,"
+        "r_frame_rate,sample_fmt,sample_rate,channels,channel_layout,extradata_hash"
+    )
+    result = await _run_selected_reel_command(
+        [
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
+            "-show_entries", f"stream={signature_fields},start_time,duration,nb_frames:"
+            "stream_side_data=rotation:format=start_time,duration", "-show_data_hash", "SHA256",
+            "-of", "json", str(path),
+        ]
+    )
+    if result.returncode != 0:
+        raise MediaError("A selected clip could not be read")
+    try:
+        payload = json.loads(result.stdout)
+        streams = payload["streams"]
+        video = next(stream for stream in streams if stream["codec_type"] == "video")
+        audio = next((stream for stream in streams if stream["codec_type"] == "audio"), None)
+        container = payload["format"]
+        duration = float(video.get("duration") or container["duration"])
+        if not math.isfinite(duration) or duration <= 0 or min(video["width"], video["height"]) < 2:
+            raise ValueError
+    except (KeyError, StopIteration, TypeError, ValueError) as exc:
+        raise MediaError("A selected clip does not contain usable video") from exc
+    copy_signature = None
+    expected_streams = ["video", "audio"] if audio is not None else ["video"]
+    if (
+        [stream["codec_type"] for stream in streams] == expected_streams
+        and video.get("codec_name") == "h264"
+        and video.get("pix_fmt") == "yuv420p"
+        and video.get("extradata_hash")
+        and (audio is None or (audio.get("codec_name") == "aac" and audio.get("extradata_hash")))
+    ):
+        copy_signature = [
+            {key: value for key, value in stream.items()
+             if key not in {"start_time", "duration", "nb_frames"}}
+            for stream in streams
+        ]
+    return _SelectedClip(video, audio, container, duration, copy_signature)
+
+
+async def _validate_selected_reel(
+    path: Path,
+    sources: list[_SelectedClip],
+    *,
+    stream_copy: bool,
+) -> None:
+    if path.stat().st_size >= MAX_SELECTED_REEL_BYTES:
+        raise SelectedReelTooLarge("The selected reel exceeds the download limit")
+    output = await _probe_selected_clip(path)
+    duration = sum(source.duration for source in sources)
+    fps = _parse_rate(output.video.get("r_frame_rate")) or MAX_PLAYBACK_FPS
+    duration_tolerance = max(0.15, len(sources) * (1 / fps + 0.03))
+    if (
+        output.copy_signature is None
+        or (output.audio is not None) != any(source.audio is not None for source in sources)
+        or not _selected_timeline_aligned(output, frame_tolerance=0.0 if stream_copy else 1 / fps)
+        or abs(output.duration - duration) > duration_tolerance
+    ):
+        raise MediaError("The generated reel does not match the selected clips")
+    frame_counts = [source.video.get("nb_frames") for source in sources]
+    if (
+        stream_copy
+        and output.video.get("nb_frames")
+        and all(frame_counts)
+        and int(output.video["nb_frames"]) != sum(map(int, frame_counts))
+    ):
+        raise MediaError("The generated reel does not contain every selected frame")
+
+
+async def build_selected_reel(clips: list[Path], destination: Path) -> None:
+    """Join immutable point artifacts, normally without re-encoding them."""
+    require_media_tools()
+    sources = [await _probe_selected_clip(clip) for clip in clips]
+    first = sources[0]
+    if (
+        first.copy_signature is not None
+        and all(
+            source.copy_signature == first.copy_signature and _selected_timeline_aligned(source)
+            for source in sources
+        )
+        and all("\n" not in str(clip) and "\r" not in str(clip) for clip in clips)
+    ):
+        manifest = destination.with_suffix(".ffconcat")
+        _write_concat_manifest(clips, manifest)
+        # AAC encoder priming can overlap at a cut. Let the MP4 muxer adjust its DTS.
+        result = await _run_selected_reel_command(
+            [
+                "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-f", "concat", "-safe", "0", "-protocol_whitelist", "file", "-i", str(manifest),
+                "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+                "-movflags", MP4_STREAMING_MOVFLAGS, "-fs", str(MAX_SELECTED_REEL_BYTES),
+                str(destination),
+            ]
+        )
+        if result.returncode == 0:
+            try:
+                await _validate_selected_reel(destination, sources, stream_copy=True)
+            except SelectedReelTooLarge:
+                raise
+            except (MediaError, FileNotFoundError):
+                pass
+            else:
+                return
+
+    # Compatibility fallback after moving a job between exporters or hosts.
+    destination.unlink(missing_ok=True)
+    width, height = first.video["width"], first.video["height"]
+    rotation = next((data.get("rotation", 0) for data in first.video.get("side_data_list", [])), 0)
+    if abs(rotation) % 180 == 90:
+        width, height = height, width
+    result = await _run_selected_reel_command(
+        _point_reel_command(
+            clips, destination, width=width - width % 2, height=height - height % 2,
+            fps=_parse_rate(first.video.get("r_frame_rate")) or MAX_PLAYBACK_FPS,
+            with_audio=any(source.audio is not None for source in sources), encoder="libx264",
+            selected_audio=[(source.audio_offset(), source.duration) for source in sources],
+        )
+    )
+    if result.returncode != 0:
+        raise MediaError("The selected clips could not be joined")
+    await _validate_selected_reel(destination, sources, stream_copy=False)
 
 
 def _social_reel_command(

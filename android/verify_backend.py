@@ -39,12 +39,14 @@ class SyntheticProcessor:
         reel = "best_points_reel.mp4"
         (output_dir / reel).write_bytes(self.expected)
         files = [{"name": reel, "kind": "reel"}]
-        points = [{"start": 0.0, "end": 0.4}, {"start": 0.5, "end": 0.9}]
+        points = [{"start": 0.0, "end": 0.27}, {"start": 0.33, "end": 0.60},
+                  {"start": 0.67, "end": 0.94}]
         for number, point in enumerate(points, start=1):
-            name = f"point_{number:03d}_rank_{3-number:02d}.mp4"
+            name = f"point_{number:03d}_rank_{4-number:02d}.mp4"
             subprocess.run([
                 "ffmpeg", "-loglevel", "error", "-nostdin", "-ss", str(point["start"]),
-                "-i", str(source), "-t", "0.4", "-an", "-c:v", "mpeg4", "-threads", "1",
+                "-i", str(source), "-t", "0.27", "-an", "-c:v", "libx264",
+                "-pix_fmt", "yuv420p", "-threads", "1",
                 str(output_dir / name),
             ], check=True)
             files.append({"name": name, "kind": "point"})
@@ -229,6 +231,20 @@ def verify(backend_root: Path, command: list[str], fixture_dir: Path) -> int:
         raise RuntimeError("測試未涵蓋前段 PATCH、恢復 HEAD 與最後 PATCH 的斷線")
     if database.count_uploads() != 1 or database.count_jobs() != 1:
         raise RuntimeError("同一檔案未恰好建立一筆上傳與一筆工作")
+    def frame_count(path: Path) -> int:
+        result = subprocess.run([
+            "ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",
+            "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(path),
+        ], check=True, text=True, capture_output=True)
+        return int(result.stdout.strip())
+
+    exported = frame_count(fixture_dir / "verified-selected.mp4")
+    chosen = sum(frame_count(fixture_dir / name) for name in (
+        "point_001_rank_03.mp4", "point_003_rank_01.mp4",
+    ))
+    if exported != chosen or exported == 0:
+        raise RuntimeError("Android 分享附件的影格數與勾選的第 1、3 球不符")
+    print(f"Android 分享一支 MP4，FFprobe 解出 {exported} 格，與兩段所選好球的總影格數相符。")
     print("FastAPI 確認三次預定斷線、恰好一筆上傳與一筆工作。")
     return 0
 
