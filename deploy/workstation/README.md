@@ -11,3 +11,15 @@
 發布 Android 時，以 `android/package_release.py` 產生版本化 APK 與 `latest.json`。在 HP 的 `/srv/highlightcraft-mobile/` 先安裝並驗證 APK，已有相同版本號的檔案只能接受相同位元組。最後原子替換 `latest.json`。以正式 HTTPS 下載並比對 SHA-256。剪輯電腦離線時，HP 仍可供應手機更新。
 
 切換工作區版本前先確認沒有進行中的上傳、剪輯或歸檔，並備份 SQLite 與相關資料。保留上個 release 和正式路由的快照。回復前先核對目前版本與資料格式，避免用舊程式操作不相容的新資料。
+
+## 發布一批私人的實驗回看
+
+在剪輯工作站執行以下命令。四個參數分別指向這批報表目錄、同批完成收據、正式工作區資料目錄及既有擁有者帳號。發布程式會核對資料集與合輯收據，驗證每支實片的 SHA-256，複製選入的播放媒體，最後原子替換私人索引。可用相同參數重複發布。
+
+```sh
+python3 scripts/publish_experiment_review.py \
+  --reports "$review_reports" --completion "$review_completion" \
+  --workspace "$studio_workspace" --owner "$review_owner"
+```
+
+擁有者登入後，在剪輯工作區按「實驗回看」。索引及影片都需要該帳號的有效瀏覽器工作階段。首頁卡片只連到工作區，工作站在私有資料目錄保存已發布的預覽。

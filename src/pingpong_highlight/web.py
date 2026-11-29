@@ -738,7 +738,7 @@ def create_app(
 
     app = FastAPI(
         title="Ping-Pong Auto Highlight",
-        version="1.6.0",
+        version="1.7.0",
         lifespan=lifespan,
         root_path=settings.root_path,
         docs_url=None,
@@ -1676,8 +1676,10 @@ def create_app(
     async def index() -> Response:
         return html_page(static_dir / "index.html", settings.root_path)
 
-    from pingpong_highlight.job_review import install
-    install(app, settings, job_and_upload)
+    from pingpong_highlight import experiment_review, job_review
+
+    job_review.install(app, settings, job_and_upload)
+    experiment_review.install(app, settings, static_dir)
     app.mount(
         "/static",
         AppStaticFiles(directory=static_dir, root_path=settings.root_path),
