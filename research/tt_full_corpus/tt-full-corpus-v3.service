@@ -1,0 +1,19 @@
+[Unit]
+Description=Wait for the complete private table-tennis cohort and run one US$70 evaluation
+After=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=4
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/tt-distill/runtime.env
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=OPENBLAS_NUM_THREADS=1
+ExecStart=/usr/bin/env -C ${TT_DISTILL_REPO} ${TT_DISTILL_PYTHON} -B -u -m research.tt_full_corpus.run watch --interval 60 --settle 30
+Restart=on-failure
+RestartSec=90
+Nice=8
+UMask=0077
+
+[Install]
+WantedBy=default.target
