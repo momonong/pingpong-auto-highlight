@@ -1,29 +1,68 @@
-function selectVideo(file) {
-  if (!file) return;
-  openAddFootage();
-  const extension = file.name.split(".").at(-1)?.toLowerCase();
-  if (!file.type.startsWith("video/") && !["mov", "mp4", "m4v", "mkv"].includes(extension)) {
-    setText(elements.filePrompt, "file.notVideo");
-    setText(elements.fileMeta, "file.chooseVideo");
-    return;
-  }
-  selectedFile = file;
-  elements.dropZone.classList.add("selected");
-  clearLocalizedElement(elements.filePrompt);
-  elements.filePrompt.textContent = selectedFile.name;
-  setText(elements.fileMeta, "file.ready", { size: formatBytes(selectedFile.size) });
-  setText(elements.uploadButton.querySelector("span"), "file.uploadThis");
-  elements.uploadButton.disabled = !authReady;
+function renderUploadSelection() {
+  const list = document.querySelector("#uploadSelection");
+  const count = selectedFiles.length;
+  list.hidden = count === 0;
+  list.replaceChildren();
+  selectedFiles.forEach((file, index) => {
+    const row = document.createElement("li");
+    const name = document.createElement("span");
+    name.textContent = file.name;
+    name.title = file.name;
+    const size = document.createElement("small");
+    size.textContent = formatBytes(file.size);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.dataset.removeSource = String(index);
+    remove.className = "icon-button";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", t("desktop.removeSource", { file: file.name }));
+    remove.disabled = uploadRunning;
+    row.append(name, size, remove);
+    list.append(row);
+  });
+  setText(elements.filePrompt, "upload.filePrompt");
+  setText(elements.fileMeta, count ? "desktop.batchReady" : "upload.fileMeta", {
+    count, size: formatBytes(selectedFiles.reduce((total, file) => total + file.size, 0)),
+  });
+  setText(elements.uploadButton.querySelector("span"),
+    count > 1 ? "desktop.batchUpload" : count === 1 ? "file.uploadThis" : "upload.start", { count },
+  );
+  elements.uploadButton.disabled = !count || !authReady || uploadRunning;
+  elements.dropZone.classList.toggle("selected", count > 0);
 }
 
-elements.videoInput.addEventListener("change", () => {
-  selectVideo(elements.videoInput.files?.[0] || null);
+function selectVideos(files) {
+  if (uploadRunning || !files?.length) return;
+  openAddFootage();
+  const candidates = [...files];
+  selectedFiles = candidates.filter((file) => file.size > 0 && (
+    file.type.startsWith("video/") || /\.(mp4|mov|m4v|mkv|avi|webm|hevc)$/i.test(file.name)
+  ));
+  elements.videoInput.value = "";
+  const rejected = candidates.length - selectedFiles.length;
+  const message = document.querySelector("#uploadSelectionMessage");
+  message.hidden = rejected === 0;
+  if (rejected) setText(message, "desktop.batchRejected", { count: rejected });
+  elements.transferPanel.hidden = true;
+  renderUploadSelection();
+}
+
+elements.videoInput.addEventListener("change", () => selectVideos(elements.videoInput.files));
+document.querySelector("#uploadSelection").addEventListener("click", (event) => {
+  const remove = event.target.closest("[data-remove-source]");
+  if (!remove || uploadRunning) return;
+  const index = Number(remove.dataset.removeSource);
+  selectedFiles.splice(index, 1);
+  renderUploadSelection();
+  const next = document.querySelectorAll("[data-remove-source]")[index] ||
+    document.querySelector("[data-remove-source]") || elements.videoInput;
+  next.focus();
 });
 
 for (const eventName of ["dragenter", "dragover"]) {
   elements.dropZone.addEventListener(eventName, (event) => {
     event.preventDefault();
-    elements.dropZone.classList.add("dragging");
+    if (!uploadRunning) elements.dropZone.classList.add("dragging");
   });
 }
 
@@ -34,7 +73,7 @@ elements.dropZone.addEventListener("dragleave", () => {
 elements.dropZone.addEventListener("drop", (event) => {
   event.preventDefault();
   elements.dropZone.classList.remove("dragging");
-  selectVideo(event.dataTransfer?.files?.[0] || null);
+  selectVideos(event.dataTransfer?.files);
 });
 
 elements.uploadButton.addEventListener("click", startUpload);
@@ -46,6 +85,16 @@ elements.pauseButton.addEventListener("click", () => {
   setText(elements.transferLabel, paused ? "upload.pausedRetained" : "upload.sending");
 });
 elements.jobList.addEventListener("click", (event) => {
+  const reviewButton = event.target.closest("[data-annotation-launch]");
+  if (reviewButton) {
+    openAnnotationWorkspace(reviewButton);
+    return;
+  }
+  const archiveButton = event.target.closest("[data-retry-drive-archive]");
+  if (archiveButton) {
+    retryDriveArchive(archiveButton);
+    return;
+  }
   const actionButton = event.target.closest("button[data-job-action]");
   if (actionButton) {
     runJobAction(actionButton);
@@ -317,11 +366,14 @@ async function initializeApplication(user) {
     const config = await configResponse.json();
     if (!sessionIsCurrent(generation, userId)) return;
     chunkSize = config.chunk_size || chunkSize;
+    setText(document.querySelector("#archiveDestination"),
+      config.drive_archive_enabled ? "desktop.archiveEnabled" : "desktop.archiveLocal",
+    );
   } catch (error) {
     if (await handleAuthorizationError(error, generation)) return;
   }
   if (!sessionIsCurrent(generation, userId)) return;
-  elements.uploadButton.disabled = !selectedFile;
+  renderUploadSelection();
   updateDriveButton();
   await loadActivity();
   if (!sessionIsCurrent(generation, userId)) return;
@@ -388,6 +440,7 @@ function switchLanguage() {
   const libraryResultState = captureResultPanelState(elements.jobList);
   const adminResultState = captureResultPanelState(elements.adminJobList);
   i18n.toggle();
+  renderUploadSelection();
   renderConnectionStatus();
   lastImportsSignature = "";
   lastUploadsSignature = "";

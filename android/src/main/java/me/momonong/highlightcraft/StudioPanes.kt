@@ -4,6 +4,9 @@ import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,6 +33,27 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.awaitCancellation
 
+@Composable internal fun OriginalSelection(films: List<Film>, submitLabel: String, close: () -> Unit, save: (List<String>) -> Unit) {
+    var selected by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    val visible = films.filter { it.key in selected }.map { it.key }
+    AlertDialog(onDismissRequest=close, title={ Text("選擇要上傳的影片") }, text={
+        LazyColumn(Modifier.heightIn(max=360.dp)) {
+            items(films, key={ it.key }) { film ->
+                val checked = film.key in selected
+                Row(Modifier.fillMaxWidth().heightIn(min=48.dp).toggleable(checked, role=Role.Checkbox) {
+                    selected = if (it) selected + film.key else selected - film.key
+                }, verticalAlignment=Alignment.CenterVertically) {
+                    Checkbox(checked=checked, onCheckedChange=null)
+                    Spacer(Modifier.width(8.dp))
+                    Text(film.title)
+                }
+            }
+        }
+    }, confirmButton={
+        Button(enabled=visible.isNotEmpty(), onClick={ save(visible) }) { Text("$submitLabel（${visible.size}）") }
+    }, dismissButton={ TextButton(onClick=close) { Text("取消") } })
+}
+
 @Composable private fun Pane(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=22.dp,vertical=20.dp),
         verticalArrangement=Arrangement.spacedBy(14.dp), content=content)
@@ -45,15 +69,18 @@ import kotlinx.coroutines.awaitCancellation
     Pane {
         SectionTitle("上傳目的地")
         if (state.session == null) {
-            Text("pCloud 私人原片庫", style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Medium)
-            Subtext(CLOUD_FOLDER_LABEL)
-            OutlinedButton(onClick=settings, modifier=Modifier.heightIn(min=48.dp)) { Text("登入 pCloud") }
+            Text("剪輯工作區", style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Medium)
+            Subtext("登入後可將原片送往工作區，並在手機查看剪輯進度與成品。")
+            OutlinedButton(onClick=settings, modifier=Modifier.heightIn(min=48.dp)) { Text("登入剪輯工作區") }
         } else {
             Text(state.session.displayName, style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Medium)
             Subtext(if (state.session.cloud != null) CLOUD_FOLDER_LABEL else state.session.base)
             HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
-            Subtext(if (state.session.cloud != null) "相簿分享的影片會自動上傳。可從清單查看傳送進度。"
-                else "從清單選擇影片，可在這裡預覽原片、續傳或查看剪輯進度。")
+            Subtext(when {
+                state.session.cloud != null -> "原片可傳到已登入的 pCloud。"
+                state.driveArchiveEnabled == true -> "工作區會接收原片，再分別執行 Google Drive 歸檔和剪輯。"
+                else -> "選擇影片可查看上傳與剪輯進度。"
+            })
             TextButton(onClick=workspace) { Text(if (state.session.cloud != null) "開啟 pCloud" else "在瀏覽器開啟工作區") }
         }
     }
@@ -88,20 +115,32 @@ import kotlinx.coroutines.awaitCancellation
         film.fraction?.let { Meter(it) }
         Subtext(film.caption)
         Subtext(film.context)
-        if (film.source == Source.Draft && state.session != null) Subtext("上傳到 ${state.session.displayName} 的影片庫")
+        if (film.source == Source.Draft) {
+            Subtext(when {
+                state.session?.cloud != null -> "原片將傳至已登入的 pCloud。"
+                state.driveArchiveEnabled == true -> "工作區接收原片後，會儲存到它連接的 Google Drive，並開始剪輯。"
+                state.workspaceSession != null -> "原片將送到 ${state.workspaceSession?.displayName} 的剪輯工作區。"
+                else -> "登入工作區可送往剪輯。也可交給手機上的 Google Drive App 手動儲存。"
+            })
+        }
         if (film.playable && film.source == Source.Job) {
             Button(onClick=preview,modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) {
                 Glyph(Mark.Play,size=16.dp); Spacer(Modifier.width(8.dp)); Text("播放剪輯")
             }
         }
         val label = when (film.action) {
-            Action.Upload -> if (state.session == null) "登入後上傳" else "上傳這支影片"
+            Action.Upload -> when {
+                state.session == null -> "登入工作區後送剪輯"
+                state.session.cloud != null -> "傳至 pCloud"
+                state.driveArchiveEnabled == true -> "歸檔原片並送剪輯"
+                else -> "送至剪輯主機"
+            }
             Action.Pause -> "暫停上傳"
             Action.Resume -> "繼續上傳"
             Action.Workspace -> if (state.session?.cloud != null) "在 pCloud 查看" else "開啟網頁工作區"
             else -> null
         }
-        if (label != null) {
+        if (label != null && !(film.playable && film.source == Source.Job)) {
             val perform = {
                 when (film.action) {
                     Action.Upload -> if (state.session == null) settings() else act.submit(film.id)
@@ -111,10 +150,27 @@ import kotlinx.coroutines.awaitCancellation
                     else -> Unit
                 }
             }
-            if (film.playable && film.source == Source.Job) {
-                OutlinedButton(onClick=perform, modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text(label) }
-            } else Button(onClick=perform, enabled=state.pendingSubmit == null && !state.connecting,
+            Button(onClick=perform, enabled=state.pendingSubmit == null && !state.connecting,
                 modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) { Text(label) }
+        }
+        film.archive?.let { archive ->
+            HorizontalDivider(color = c.outlineVariant)
+            SectionTitle("Google Drive 原片")
+            Text(archive.status.label, color = if (archive.status == CraftArchiveStatus.Failed) c.error else c.onSurface)
+            Subtext("目的地為工作區連接的 Google Drive 資料夾。")
+            val uploadId = film.archiveUploadId
+            if (archive.status == CraftArchiveStatus.Failed && uploadId != null) {
+                OutlinedButton(onClick = { act.retryArchive(uploadId) }, enabled = state.retryingArchive == null,
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("重試歸檔") }
+            }
+            if (archive.status == CraftArchiveStatus.Archived) archive.fileId?.let { fileId ->
+                TextButton(onClick = { act.openArchive(fileId) },
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("在 Drive 查看原片") }
+            }
+        }
+        if (film.driveOriginal != null && state.canManuallySaveToDrive) {
+            OutlinedButton(onClick = { act.saveToDrive(listOf(film.key)) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("在 Drive App 手動儲存") }
         }
         if (film.source == Source.Draft) TextButton(onClick={ remove = true }, enabled=state.pendingSubmit == null) {
             Text("移出待上傳清單")
@@ -128,9 +184,9 @@ import kotlinx.coroutines.awaitCancellation
         dismissButton={TextButton(onClick={ remove=false }) { Text("取消") }})
 }
 
-@Composable internal fun SettingsPane(state: StudioState, act: StudioActions, startWorkspace: Boolean, back: () -> Unit) {
+@Composable internal fun SettingsPane(state: StudioState, act: StudioActions) {
     var address by rememberSaveable(state.address) { mutableStateOf(state.address) }
-    var useWorkspace by rememberSaveable(startWorkspace) { mutableStateOf(startWorkspace) }
+    var useWorkspace by rememberSaveable { mutableStateOf(state.cloudChallenge == null) }
     var username by rememberSaveable(useWorkspace) { mutableStateOf("") }
     var password by remember(useWorkspace) { mutableStateOf("") }
     var signingOut by rememberSaveable { mutableStateOf(false) }
@@ -138,11 +194,10 @@ import kotlinx.coroutines.awaitCancellation
     Box(Modifier.fillMaxSize(), contentAlignment=Alignment.TopCenter) {
         Column(Modifier.widthIn(max=620.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=22.dp,vertical=14.dp),
             verticalArrangement=Arrangement.spacedBy(14.dp)) {
-            BackLink(back)
             Text("設定",Modifier.semantics { heading() },style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.SemiBold)
             SectionTitle(if (useWorkspace || session != null && session.cloud == null) "工作區帳號" else "pCloud 帳號")
             if (session == null) {
-                Subtext(if (useWorkspace) "連接既有的 HighlightCraft 剪輯主機。" else "原片會存到 $CLOUD_FOLDER_LABEL。")
+                Subtext(if (useWorkspace) "用工作區帳號登入，接續原片與剪輯工作。" else "選擇 pCloud 上傳時，原片會存到 $CLOUD_FOLDER_LABEL。")
                 if (state.cloudChallenge != null && !useWorkspace) {
                     CloudVerification(state.cloudChallenge, state.connecting, act)
                 } else {
@@ -163,21 +218,18 @@ import kotlinx.coroutines.awaitCancellation
                         enabled=state.initialized && !state.connecting && (!useWorkspace || address.isNotBlank()) && username.isNotBlank() && password.isNotEmpty(),
                         modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) { Text(if (state.connecting) "正在登入…" else if (useWorkspace) "登入工作區" else "登入 pCloud") }
                     TextButton(onClick={ useWorkspace = !useWorkspace }, enabled=!state.connecting) {
-                        Text(if (useWorkspace) "改用 pCloud" else "連接既有剪輯主機")
+                        Text(if (useWorkspace) "改用 pCloud" else "改用剪輯工作區")
                     }
                 }
                 state.error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
             } else {
                 Text(session.displayName, style=MaterialTheme.typography.titleLarge)
                 Subtext(if (session.cloud != null) CLOUD_FOLDER_LABEL else session.base)
-                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick=back) { Text("回到影片庫") }
-                    TextButton(onClick={signingOut=true},enabled=!state.connecting && state.receiving==null &&
-                        state.pendingSubmit==null && !state.importing) { Text("登出") }
-                }
+                TextButton(onClick={signingOut=true},enabled=!state.connecting && state.receiving==null &&
+                    state.pendingSubmit==null && !state.importing && state.retryingArchive == null) { Text("登出") }
             }
-            HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
-            UpdateSection(session?.takeIf { it.cloud == null }?.base)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            UpdateSection()
             Spacer(Modifier.height(12.dp))
         }
     }

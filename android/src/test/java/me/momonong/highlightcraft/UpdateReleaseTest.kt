@@ -12,6 +12,12 @@ class UpdateReleaseTest {
          "sizeBytes":3,"sha256":"${sha256.uppercase()}"}
     """.trimIndent()
 
+    @Test fun officialFeedAndApkUseTheFixedHighlightCraftOrigin() {
+        val endpoints = UpdateEndpoints(OFFICIAL_UPDATE_BASE)
+        assertEquals("https://momonong.me/pingpong/static/mobile/latest.json", endpoints.latest)
+        assertEquals("https://momonong.me/pingpong/static/mobile/highlightcraft-7.apk", endpoints.apk(7))
+    }
+
     @Test fun endpointsStayUnderTheConfiguredHttpsBase() {
         val endpoints = UpdateEndpoints("https://example.org:8443/highlightcraft/")
         assertEquals("https://example.org:8443/highlightcraft/static/mobile/latest.json", endpoints.latest)

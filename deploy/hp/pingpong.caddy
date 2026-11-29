@@ -1,0 +1,43 @@
+@highlightcraft_workspace {
+	host momonong.me
+	path /pingpong /pingpong/*
+}
+handle @highlightcraft_workspace {
+	route {
+		@highlightcraft_http not header X-Forwarded-Proto https
+		redir @highlightcraft_http https://momonong.me{uri} 308
+		redir /pingpong /pingpong/ 308
+
+		@highlightcraft_feed path /pingpong/static/mobile/latest.json
+		handle @highlightcraft_feed {
+			root * /srv/highlightcraft-mobile
+			rewrite * /latest.json
+			header Cache-Control "no-store"
+			file_server
+		}
+		@highlightcraft_apk path_regexp highlightcraft_apk ^/pingpong/static/mobile/highlightcraft-[0-9]+\.apk$
+		handle @highlightcraft_apk {
+			root * /srv/highlightcraft-mobile
+			uri strip_prefix /pingpong/static/mobile
+			header Content-Type application/vnd.android.package-archive
+			header Cache-Control "public, max-age=31536000, immutable"
+			header X-Content-Type-Options nosniff
+			file_server
+		}
+		handle /pingpong/static/mobile/* {
+			respond 404
+		}
+		handle_path /pingpong/* {
+			request_body {
+				max_size 32MiB
+			}
+			reverse_proxy 127.0.0.1:18127 {
+				header_up -Forwarded
+				header_up -X-Forwarded-Host
+				header_up -X-Forwarded-Prefix
+				header_up X-Forwarded-Proto https
+				header_up X-Forwarded-For {http.request.header.CF-Connecting-IP}
+			}
+		}
+	}
+}

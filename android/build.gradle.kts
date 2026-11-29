@@ -3,11 +3,6 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
 }
 
-val driveFileId = providers.gradleProperty("highlightcraftDriveFileId").orElse("").get()
-require(driveFileId.isEmpty() || driveFileId.matches(Regex("[A-Za-z0-9_-]{10,128}"))) {
-    "highlightcraftDriveFileId must be a Google Drive file ID."
-}
-
 android {
     namespace = "me.momonong.highlightcraft"
     compileSdk = 37
@@ -15,9 +10,8 @@ android {
         applicationId = "me.momonong.highlightcraft"
         minSdk = 28
         targetSdk = 37
-        versionCode = 5
-        versionName = "0.2.3"
-        buildConfigField("String", "DRIVE_UPDATE_FILE_ID", "\"" + driveFileId + "\"")
+        versionCode = 7
+        versionName = "0.3.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

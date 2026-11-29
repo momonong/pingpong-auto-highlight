@@ -32,7 +32,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private val light = lightColorScheme(
-    primary = Color(0xff172025), onPrimary = Color.White, secondary = Color(0xff1d5fbf),
+    primary = Color(0xff172025), onPrimary = Color.White, secondary = Color(0xff1d5fbf), onSecondary = Color.White,
+    secondaryContainer = Color(0xffe0ebfa), onSecondaryContainer = Color(0xff102c51),
     background = Color(0xfff5f5f2), surface = Color(0xfff5f5f2), surfaceContainerLowest = Color.White,
     surfaceContainer = Color(0xffeaece9), surfaceContainerHigh = Color(0xffe1e5e2),
     surfaceVariant = Color(0xffe8ebe9), onSurface = Color(0xff172025), onBackground = Color(0xff172025),
@@ -40,7 +41,8 @@ private val light = lightColorScheme(
     error = Color(0xff9d2c21), errorContainer = Color(0xffffe7e2), onErrorContainer = Color(0xff65190f),
 )
 private val dark = darkColorScheme(
-    primary = Color(0xffe7edec), onPrimary = Color(0xff152021), secondary = Color(0xff95bdff),
+    primary = Color(0xffe7edec), onPrimary = Color(0xff152021), secondary = Color(0xff95bdff), onSecondary = Color(0xff112d50),
+    secondaryContainer = Color(0xff233650), onSecondaryContainer = Color(0xffd9e8ff),
     background = Color(0xff151918), surface = Color(0xff151918), surfaceContainerLowest = Color(0xff1c211f),
     surfaceContainer = Color(0xff252b29), surfaceContainerHigh = Color(0xff363e3b),
     surfaceVariant = Color(0xff303735), onSurface = Color(0xffecf0ed), onBackground = Color(0xffecf0ed),

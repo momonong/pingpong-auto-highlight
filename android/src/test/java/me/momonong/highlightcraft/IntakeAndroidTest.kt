@@ -26,6 +26,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -71,7 +72,7 @@ class IntakeAndroidTest {
         assertEquals(IntakeIntents.fromShare(multiple, request), IntakeIntents.fromShare(Intent(multiple), request))
     }
 
-    @Test fun sharingToTheSignedInCloudAccountQueuesImmediatelyAndReleasesOnlyTheVerifiedCopy() {
+    @Test fun incomingShareWaitsForDestinationAndExplicitCloudUploadReleasesOnlyTheVerifiedCopy() {
         val backendFixture = System.getenv("HIGHLIGHTCRAFT_TEST_ACCOUNTS")?.let(::File)
         val video = if (backendFixture != null) {
             val name = backendFixture.reader().use { JsonParser.parseReader(it).asJsonObject.get("media").asString }
@@ -96,13 +97,21 @@ class IntakeAndroidTest {
         val id = sources.single().id
         val service = Robolectric.buildService(TransferService::class.java).create()
         try {
-            model.receive(sources, fromShare = true)
-            val deadline = System.nanoTime() + 10_000_000_000
-            while (model.screen.value.suggestedKey != "transfer/$id" && System.nanoTime() < deadline) {
-                shadowOf(Looper.getMainLooper()).idle()
-                Thread.sleep(10)
+            model.receive(sources)
+            fun waitFor(key: String) {
+                val deadline = System.nanoTime() + 10_000_000_000
+                while (model.screen.value.suggestedKey != key && System.nanoTime() < deadline) {
+                    shadowOf(Looper.getMainLooper()).idle()
+                    Thread.sleep(10)
+                }
+                assertEquals(key, model.screen.value.suggestedKey)
             }
-            assertEquals("transfer/$id", model.screen.value.suggestedKey)
+            waitFor("draft/$id")
+            assertNull(queue.findCheckpoint(session, id))
+            val original = requireNotNull(model.screen.value.films.single { it.id == id }.driveOriginal)
+            assertEquals(Intent.ACTION_SEND, sendOriginalsToDrive(app, listOf(original)).action)
+            model.submit(id)
+            waitFor("transfer/$id")
             assertEquals(TransferService::class.java.name, shadowOf(app).nextStartedService.component?.className)
             val run = requireNotNull(TransferRuns.find(id))
             service.get().upload(run, provider)

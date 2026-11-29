@@ -1,0 +1,28 @@
+[Unit]
+Description=HighlightCraft editing workspace
+After=network.target
+
+[Service]
+WorkingDirectory=%h/.local/share/highlightcraft-studio/current
+Environment=PINGPONG_HOST=127.0.0.1
+Environment=PINGPONG_PORT=18128
+Environment=PINGPONG_ROOT_PATH=/pingpong
+Environment=PINGPONG_PUBLIC_URL=https://momonong.me/pingpong
+Environment=PINGPONG_ALLOWED_HOSTS=momonong.me,127.0.0.1,localhost
+Environment=PINGPONG_DATA_DIR=%h/.local/share/highlightcraft-studio/workspace
+Environment=PINGPONG_BOOTSTRAP_ADMIN_USERNAME=momonong
+Environment=PINGPONG_SESSION_COOKIE_SECURE=true
+Environment=PINGPONG_ENABLE_LEGACY_TOKEN_AUTH=false
+Environment=PINGPONG_FORWARDED_ALLOW_IPS=127.0.0.1
+Environment=PINGPONG_TRUSTED_PROXY_PROVIDER=cloudflare
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=-%h/.config/highlightcraft-studio/drive.env
+ExecStart=%h/.local/share/highlightcraft-studio/current/.venv/bin/python -m pingpong_highlight serve --no-qr
+UMask=0077
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+
+[Install]
+WantedBy=default.target

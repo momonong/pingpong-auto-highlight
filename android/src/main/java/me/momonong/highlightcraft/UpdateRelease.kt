@@ -10,6 +10,7 @@ import java.net.URI
 import java.net.URISyntaxException
 import java.security.MessageDigest
 
+internal const val OFFICIAL_UPDATE_BASE = "https://momonong.me/pingpong"
 internal const val MAX_UPDATE_METADATA_BYTES = 8 * 1024
 internal const val MAX_UPDATE_APK_BYTES = 128L * 1024 * 1024
 internal const val UPDATE_APK_MIME_TYPE = "application/vnd.android.package-archive"
@@ -114,16 +115,20 @@ internal data class UpdatePackageIdentity(
     val signers: Set<String>,
 )
 
-internal fun verifyUpdatePackage(installed: UpdatePackageIdentity, apk: UpdatePackageIdentity, release: UpdateRelease) {
-    if (apk.packageName != installed.packageName || apk.packageName != release.packageName) {
+internal fun verifyUpdatePublisher(installed: UpdatePackageIdentity, apk: UpdatePackageIdentity) {
+    if (apk.packageName != installed.packageName) {
         throw UpdateFailure("更新檔案與此 App 的套件名稱不符。")
     }
+    if (installed.signers.isEmpty() || apk.signers != installed.signers)
+        throw UpdateFailure("更新檔案與此 App 的簽章不符。")
+}
+
+internal fun verifyUpdatePackage(installed: UpdatePackageIdentity, apk: UpdatePackageIdentity, release: UpdateRelease) {
+    verifyUpdatePublisher(installed, apk)
+    if (apk.packageName != release.packageName) throw UpdateFailure("更新資訊的套件名稱與此 App 不符。")
     if (apk.versionCode <= installed.versionCode || apk.versionCode != release.versionCode.toLong() ||
         apk.versionName != release.versionName
     ) {
         throw UpdateFailure("更新檔案與發布版本不符，或未比目前版本新。")
-    }
-    if (installed.signers.isEmpty() || apk.signers != installed.signers) {
-        throw UpdateFailure("更新檔案與此 App 的簽章不符。")
     }
 }

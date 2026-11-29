@@ -28,7 +28,17 @@ data class CraftJob(
     val stage: String?,
     val error: String?,
     val previewFilename: String? = null,
+    val uploadId: String? = null,
+    val driveArchive: CraftDriveArchive? = null,
 )
+
+enum class CraftArchiveStatus(val label: String) {
+    Queued("等待歸檔"), Archiving("歸檔中"), Archived("已歸檔"), Failed("歸檔失敗");
+
+    val isWorking: Boolean get() = this == Queued || this == Archiving
+}
+
+data class CraftDriveArchive(val status: CraftArchiveStatus, val fileId: String?)
 
 data class CraftImport(
     val id: String,
@@ -74,6 +84,16 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         request("/api/auth/logout", 204, method = "POST", session = session, body = EMPTY_BODY) {}
     }
 
+    fun driveArchiveEnabled(session: CraftSession): Boolean =
+        request("/api/config", 200, session = session) { response ->
+            val flag = response.payload().get("drive_archive_enabled")
+            flag?.isJsonPrimitive == true && flag.asJsonPrimitive.isBoolean && flag.asBoolean
+        }
+
+    fun retryArchive(session: CraftSession, uploadId: String) {
+        request("${uploadPath(uploadId)}/drive-archive/retry", 202, "POST", session, body = EMPTY_BODY) {}
+    }
+
     fun recentJobs(session: CraftSession, limit: Int = 30): List<CraftJob> {
         require(limit in 1..100)
         return request("/api/jobs?scope=mine&limit=$limit", 200, session = session) { response ->
@@ -89,6 +109,8 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                     stage = item.text("stage"),
                     error = item.text("error"),
                     previewFilename = item.previews().firstOrNull(),
+                    uploadId = item.text("upload_id")?.takeIf(API_ENTITY_ID::matches),
+                    driveArchive = item.driveArchive(),
                 )
             }
         }
@@ -348,6 +370,18 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         }
     }
 
+    private fun JsonObject.driveArchive(): CraftDriveArchive? {
+        val archive = get("drive_archive")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
+        val status = when (archive.text("status")) {
+            "queued" -> CraftArchiveStatus.Queued
+            "archiving" -> CraftArchiveStatus.Archiving
+            "archived" -> CraftArchiveStatus.Archived
+            "failed" -> CraftArchiveStatus.Failed
+            else -> return null
+        }
+        return CraftDriveArchive(status, archive.text("drive_file_id")?.takeIf(DRIVE_FILE_ID::matches))
+    }
+
     private fun JsonObject.driveImport() = CraftImport(
         id = id("id"),
         filename = text("filename"),
@@ -407,7 +441,8 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
     }
 
     companion object {
-        const val DEFAULT_BASE = ""
+        const val DEFAULT_BASE = "https://momonong.me/pingpong"
+        private val DRIVE_FILE_ID = Regex("[A-Za-z0-9_-]{10,128}")
         private const val MAX_CHUNK_SIZE = 4 * 1024 * 1024L
         private const val MAX_JSON_SIZE = 8 * 1024 * 1024L
         private const val MAX_PREVIEW_SIZE = 1024 * 1024 * 1024L

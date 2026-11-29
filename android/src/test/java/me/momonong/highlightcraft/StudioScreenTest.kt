@@ -39,7 +39,8 @@ class StudioScreenTest {
         "這支影片已備妥。",action=Action.Upload)
     private val session = CraftSession("https://work.test/court", "1".repeat(32),"practice","練球帳號",
         "fixture",UUID.randomUUID().toString(), Long.MAX_VALUE)
-    private val state = StudioState(session=session,initialized=true,films=listOf(draft,training,reviewed))
+    private val state = StudioState(session=session,initialized=true,
+        films=listOf(draft,training,reviewed.copy(stage = FilmStage.Finished)))
 
     @Test fun compactChecksTheFileBeforeUploadingAndReturnsToItsList() = ui {
         var submitted: String? = null
@@ -47,9 +48,9 @@ class StudioScreenTest {
         onNodeWithText("我的影片").assertIsDisplayed()
         capture("folded-library")
         onNodeWithText(draft.title).performClick()
-        onNodeWithText("上傳這支影片").assertIsDisplayed()
+        onNodeWithText("送至剪輯主機").assertIsDisplayed()
         assertNull(submitted)
-        onNodeWithText("上傳這支影片").performClick()
+        onNodeWithText("送至剪輯主機").performClick()
         assertEquals(draft.id,submitted)
         runOnUiThread { activity?.onBackPressedDispatcher?.onBackPressed() }
         onNodeWithText("我的影片").assertIsDisplayed()
@@ -82,10 +83,13 @@ class StudioScreenTest {
     @Test @Config(qualifiers="zh-rTW-w840dp-h784dp-mdpi")
     fun tabletopSeparatesTheControlsFromTheDetailAtTheFold() = ui {
         setContent { CraftTheme { StudioApp(state,Fold(false,382,396),StudioActions()) } }
-        onNodeWithText(training.title).performScrollTo().performClick()
-        val detail = onNodeWithText("38%").fetchSemanticsNode().boundsInRoot
         val library = onNodeWithText("我的影片").fetchSemanticsNode().boundsInRoot
+        onNode(hasText("進行中") and hasClickAction()).performClick()
+        onNodeWithContentDescription("影片清單").performScrollToNode(hasText(training.title))
+        onNodeWithText(training.title).performClick()
+        val detail = onNodeWithText("38%").fetchSemanticsNode().boundsInRoot
         assertTrue(detail.bottom < 382 && library.top >= 396)
+        capture("tabletop-progress")
     }
 
     @Test fun opensUpdateAndKeepsAuthenticationUsableWithLargeTextInDarkMode() = ui {
@@ -95,17 +99,75 @@ class StudioScreenTest {
             }
         }
         onNodeWithText("設定", substring=false).performClick()
-        onNodeWithText("工作區網址").assertDoesNotExist()
-        onNodeWithText("登入 pCloud").performScrollTo().assertIsNotEnabled()
+        onNodeWithText("工作區網址").assertIsDisplayed()
+        onNodeWithText(CraftApi.DEFAULT_BASE).assertIsDisplayed()
+        onNodeWithText("登入工作區").performScrollTo().assertIsNotEnabled()
         onNodeWithText("應用程式更新").performScrollTo().assertIsDisplayed()
         capture("folded-settings-dark-large")
     }
 
-    @Test fun connectedWorkspaceStillOffersItsOwnUpdateCheck() = ui {
-        setContent { CraftTheme { StudioApp(state, null, StudioActions()) } }
-        onNodeWithText("設定", substring = false).performClick()
-        onNodeWithText("應用程式更新").performScrollTo().assertIsDisplayed()
-        onNodeWithText("檢查工作區更新").performScrollTo().assertIsDisplayed()
+    @Test fun driveBatchSendsOnlyTheCheckedOriginals() = ui {
+        val first = draft.copy(driveOriginal = DriveOriginal(draft.id, draft.title, 20))
+        val second = training.copy(driveOriginal = DriveOriginal(training.id, training.title, 30))
+        var sent: List<String> = emptyList()
+        setContent { CraftTheme { StudioApp(StudioState(initialized = true, films = listOf(first, second, reviewed)),
+            null, StudioActions(saveToDrive = { sent = it })) } }
+        onNodeWithText("選取多支影片").performClick()
+        onNodeWithText("交給 Drive App（0）").assertIsNotEnabled()
+        onNode(hasText(second.title) and hasAnyAncestor(isDialog())).performClick()
+        onNodeWithText("交給 Drive App（1）").performClick()
+        assertEquals(listOf(second.key), sent)
+    }
+
+    @Test fun updateChecksWithoutWorkspaceOrDriveAndDistinguishesAnUnpublishedFeed() = ui {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        var checks = 0
+        val updater = UpdateViewModel(app) {
+            checks++
+            if (checks == 1) null else UpdateRelease(app.packageName, BuildConfig.VERSION_CODE + 1, "0.3.1",
+                23_068_672, "0".repeat(64))
+        }
+        setContent { CraftTheme { UpdateSection(updater) } }
+        onNodeWithText("應用程式更新").performClick()
+        waitUntil(timeoutMillis = 5000) { onAllNodesWithText("官方更新尚未提供。").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("授權讀取更新檔").assertDoesNotExist()
+        onNodeWithText("關閉").performClick()
+        onNodeWithText("應用程式更新").performClick()
+        onNodeWithText("下載更新").assertIsDisplayed()
+        assertEquals(2, checks)
+        val activityShadow = runOnIdle { shadowOf(requireNotNull(activity)) }
+        assertNull(runOnIdle { activityShadow.nextStartedActivity })
+        capture("folded-update", onNode(isDialog()))
+    }
+
+    @Test fun filtersCompletedClipsAndShowsArchiveStatusSeparately() = ui {
+        val job = reviewed.copy(stage = FilmStage.Finished, archiveUploadId = "a".repeat(32),
+            archive = CraftDriveArchive(CraftArchiveStatus.Failed, null))
+        var retried: String? = null
+        setContent { CraftTheme { StudioApp(state.copy(films = listOf(draft, training, job)), null,
+            StudioActions(retryArchive = { retried = it })) } }
+        onNode(hasText("已完成") and hasClickAction()).performClick()
+        onNodeWithText(draft.title).assertDoesNotExist()
+        onNodeWithText(job.title).performClick()
+        onNodeWithText("播放剪輯").assertIsDisplayed()
+        onNodeWithText("歸檔失敗").assertIsDisplayed()
+        onNodeWithText("重試歸檔").performClick()
+        assertEquals(job.archiveUploadId, retried)
+        capture("folded-completed-archive")
+    }
+
+    @Test fun connectedShareDefaultsToServerDriveArchiveAndEditing() = ui {
+        val original = draft.copy(driveOriginal = DriveOriginal(draft.id, draft.title, 20))
+        var submitted: String? = null
+        setContent { CraftTheme {
+            StudioApp(state.copy(films = listOf(original), suggestedKey = original.key, driveArchiveEnabled = true), null,
+                StudioActions(submit = { submitted = it }))
+        } }
+        onNodeWithText("歸檔原片並送剪輯").assertIsDisplayed()
+        onNodeWithText("在 Drive App 手動儲存").assertDoesNotExist()
+        capture("folded-share-archive")
+        onNodeWithText("歸檔原片並送剪輯").performClick()
+        assertEquals(original.id, submitted)
     }
 
     @Test fun cloudLoginWorksWithoutAnAddressAndShowsThePrivateVideoDestination() = ui {
@@ -120,6 +182,7 @@ class StudioScreenTest {
             })) }
         }
         onNodeWithText("設定", substring = false).performClick()
+        onNodeWithText("改用 pCloud").performClick()
         onNodeWithText("工作區網址").assertDoesNotExist()
         capture("pcloud-login")
         onNodeWithText("電子郵件").performTextInput(account.email)
@@ -142,7 +205,8 @@ class StudioScreenTest {
         }
         onNodeWithText("登入後匯入").performClick()
         onNodeWithText("工作區帳號").assertIsDisplayed()
-        onNodeWithText("工作區網址").performTextInput("https://work.test/court")
+        capture("folded-first-login")
+        onNodeWithText("工作區網址").performTextReplacement("https://work.test/court")
         onNodeWithText("帳號", substring=false).performTextInput("fixture")
         onNodeWithText("密碼").performTextInput(UUID.randomUUID().toString())
         onNodeWithText("登入工作區").performScrollTo().performClick()
@@ -157,10 +221,10 @@ class StudioScreenTest {
         shadowOf(context.packageManager).addActivityIfNotPresent(ComponentName(context,ComponentActivity::class.java))
         runAndroidComposeUiTest<ComponentActivity> { block() }
     }
-    private fun AndroidComposeUiTest<ComponentActivity>.capture(name: String) {
+    private fun AndroidComposeUiTest<ComponentActivity>.capture(name: String, node: SemanticsNodeInteraction = onRoot()) {
         val path=System.getProperty("HIGHLIGHTCRAFT_SCREENSHOTS") ?: return
         val file=File(path,"$name.png")
         file.parentFile?.mkdirs()
-        file.outputStream().use { assertTrue(onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG,100,it)) }
+        file.outputStream().use { assertTrue(node.captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG,100,it)) }
     }
 }

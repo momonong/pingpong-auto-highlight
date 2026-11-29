@@ -3,6 +3,7 @@ package me.momonong.highlightcraft
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +28,7 @@ import kotlinx.coroutines.delay
 
 internal data class StudioActions(
     val pick: () -> Unit = {},
+    val saveToDrive: (List<String>) -> Unit = {},
     val connect: (String, String, String) -> Unit = { _, _, _ -> },
     val connectCloud: (String, CharArray) -> Unit = { _, _ -> },
     val verifyCloudCode: (CharArray, Boolean) -> Unit = { _, _ -> },
@@ -35,6 +37,9 @@ internal data class StudioActions(
     val disconnect: () -> Unit = {},
     val refresh: () -> Unit = {},
     val submit: (String) -> Unit = {},
+    val submitBatch: (List<String>) -> Unit = {},
+    val retryArchive: (String) -> Unit = {},
+    val openArchive: (String) -> Unit = {},
     val remove: (String) -> Unit = {},
     val discard: (String) -> Unit = {},
     val transfer: (String, Boolean) -> Unit = { _, _ -> },
@@ -54,6 +59,7 @@ internal data class StudioActions(
     var driveEditor by rememberSaveable { mutableStateOf(false) }
     var returnAfterLogin by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    var filter by rememberSaveable { mutableStateOf<FilmStage?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val selectedFilm = state.films.firstOrNull { it.key == selected }
     LaunchedEffect(state.suggestedKey) {
@@ -74,8 +80,9 @@ internal data class StudioActions(
     }
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
     val refresh by rememberUpdatedState(act.refresh)
-    val active = state.films.any { it.source != Source.Draft && !it.error &&
-        (it.action == Action.Pause || it.fraction != 1f && it.source in setOf(Source.Drive, Source.Job)) }
+    val active = state.films.any {
+        it.archive?.status?.isWorking == true || it.stage == FilmStage.Working && !it.error
+    }
     LaunchedEffect(state.session, lifecycle, active) {
         if (state.session != null) lifecycle.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
             while (true) { refresh(); delay(if (active) 8_000 else 60_000) }
@@ -86,15 +93,18 @@ internal data class StudioActions(
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(Modifier.fillMaxWidth().heightIn(min=58.dp).padding(horizontal=12.dp),
                 verticalAlignment=Alignment.CenterVertically) {
-                Row(Modifier.weight(1f).padding(start=8.dp), horizontalArrangement=Arrangement.spacedBy(10.dp),
-                    verticalAlignment=Alignment.CenterVertically) {
-                    Icon(
-                        painterResource(R.drawable.highlightcraft_mark),
-                        contentDescription = null,
-                        modifier = Modifier.size(28.dp),
-                    )
-                    Text("HighlightCraft", fontSize=20.sp, fontWeight=FontWeight.SemiBold, letterSpacing=(-0.7).sp)
+                BoxWithConstraints(Modifier.weight(1f).padding(start=8.dp)) {
+                    val titleWidth = 116.dp * LocalDensity.current.fontScale
+                    val showTitle = maxWidth >= titleWidth
+                    val showMark = !showTitle || maxWidth >= titleWidth + 38.dp
+                    Row(horizontalArrangement=Arrangement.spacedBy(10.dp), verticalAlignment=Alignment.CenterVertically) {
+                        if (showMark) Icon(painterResource(R.drawable.highlightcraft_mark),
+                            contentDescription=if (showTitle) null else "HighlightCraft", modifier=Modifier.size(28.dp))
+                        if (showTitle) Text("HighlightCraft", fontSize=18.sp, fontWeight=FontWeight.SemiBold,
+                            letterSpacing=(-0.7).sp, maxLines=1)
+                    }
                 }
+                if (!settings) UpdateSection(compact = true)
                 TextButton(onClick={ settings = !settings }, modifier=Modifier.heightIn(min=48.dp)) {
                     Glyph(if (settings) Mark.Folder else Mark.Settings, size=19.dp)
                     Spacer(Modifier.width(8.dp))
@@ -127,25 +137,25 @@ internal data class StudioActions(
                             else -> DestinationPane(state, openSettings, act.workspace)
                         }
                     }
-                    if (settings) SettingsPane(state, act, startWorkspace = driveEditor && state.session == null) { settings = false }
+                    if (settings) SettingsPane(state, act)
                     else if (tabletop) {
                         Column(Modifier.fillMaxSize()) {
                             Box(Modifier.fillMaxWidth().height(hingeStart)) { detail(false) }
                             Spacer(Modifier.height(seam))
                             HorizontalDivider(color=colors.outlineVariant)
-                            FilmLibrary(state, act, listState, selected, pickRow, pickDrive, openSettings, true)
+                            FilmLibrary(state, act, listState, selected, pickRow, pickDrive, openSettings, true, filter) { filter = it }
                         }
                     } else if (dual) {
                         Row(Modifier.fillMaxSize()) {
                             Box(Modifier.width(leftWidth).fillMaxHeight()) {
-                                FilmLibrary(state, act, listState, selected, pickRow, pickDrive, openSettings, true)
+                                FilmLibrary(state, act, listState, selected, pickRow, pickDrive, openSettings, true, filter) { filter = it }
                             }
                             Spacer(Modifier.width(seam))
                             VerticalDivider(color=colors.outlineVariant)
                             Surface(Modifier.weight(1f).fillMaxHeight(), color=colors.surfaceContainerLowest) { detail(false) }
                         }
                     } else if (selectedFilm != null || driveEditor) detail(true)
-                    else FilmLibrary(state, act, listState, null, pickRow, pickDrive, openSettings, false)
+                    else FilmLibrary(state, act, listState, null, pickRow, pickDrive, openSettings, false, filter) { filter = it }
                     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
                 }
             }
@@ -157,9 +167,23 @@ internal data class StudioActions(
 
 @Composable private fun FilmLibrary(state: StudioState, act: StudioActions,
     list: androidx.compose.foundation.lazy.LazyListState, selected: String?,
-    select: (String) -> Unit, openDrive: () -> Unit, settings: () -> Unit, companion: Boolean) {
+    select: (String) -> Unit, openDrive: () -> Unit, settings: () -> Unit, companion: Boolean,
+    filter: FilmStage?, onFilter: (FilmStage?) -> Unit,
+) {
     val c = MaterialTheme.colorScheme
-    LazyColumn(state=list, modifier=Modifier.fillMaxSize(), contentPadding=PaddingValues(start=20.dp,end=20.dp,top=22.dp,bottom=32.dp),
+    var chooseOriginals by rememberSaveable { mutableStateOf(false) }
+    val sendsToWorkspace = state.workspaceSession != null
+    val originals = state.films.filter {
+        if (sendsToWorkspace) it.source == Source.Draft else it.driveOriginal != null
+    }
+    val batchLabel = if (sendsToWorkspace) {
+        if (state.driveArchiveEnabled == true) "歸檔並剪輯" else "送剪輯"
+    } else "交給 Drive App"
+    if (chooseOriginals) OriginalSelection(originals, batchLabel, { chooseOriginals = false }) { ids ->
+        chooseOriginals = false
+        if (sendsToWorkspace) act.submitBatch(ids.map { it.removePrefix("draft/") }) else act.saveToDrive(ids)
+    }
+    LazyColumn(state=list, modifier=Modifier.fillMaxSize().semantics { contentDescription = "影片清單" }, contentPadding=PaddingValues(start=20.dp,end=20.dp,top=22.dp,bottom=32.dp),
         verticalArrangement=Arrangement.spacedBy(10.dp)) {
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
@@ -176,14 +200,17 @@ internal data class StudioActions(
                 modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)) {
                 Glyph(Mark.Folder, size=20.dp); Spacer(Modifier.width(10.dp)); Text("選取手機影片")
             }
-            if (state.session != null && state.session.cloud == null) TextButton(onClick=openDrive, modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) {
+            if (originals.size > 1) TextButton(onClick = { chooseOriginals = true },
+                enabled = state.pendingSubmit == null && !state.connecting,
+                modifier = Modifier.heightIn(min = 48.dp)) { Text("選取多支影片") }
+            if (sendsToWorkspace) TextButton(onClick=openDrive, modifier=Modifier.heightIn(min=48.dp)) {
                 Glyph(Mark.Cloud, size=19.dp); Spacer(Modifier.width(8.dp)); Text("匯入 Google Drive 連結")
             }
         }
         if (!companion && state.session == null) item {
             Surface(shape=RoundedCornerShape(8.dp), color=c.surfaceContainer, onClick=settings) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment=Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { SectionTitle("登入 pCloud"); Subtext(CLOUD_FOLDER_LABEL) }
+                    Column(Modifier.weight(1f)) { SectionTitle("登入剪輯工作區"); Subtext("送出原片後可追蹤剪輯進度") }
                     Glyph(Mark.Chevron,size=16.dp)
                 }
             }
@@ -198,21 +225,38 @@ internal data class StudioActions(
             Subtext(if (state.session != null) "這個帳號還沒有影片。選取一場比賽，或從相簿分享給 HighlightCraft。"
                 else "選一支影片，或在相簿點「分享」並選擇 HighlightCraft。待上傳的影片會放在這裡。")
         }
-        val groups = listOf("待上傳" to setOf(Source.Draft), "傳送紀錄" to setOf(Source.Transfer,Source.Drive),
-            "雲端原片" to setOf(Source.Cloud),
-            "最近剪輯" to setOf(Source.Job))
-        for ((heading, sources) in groups) {
-            val group = state.films.filter { it.source in sources }
-            if (group.isNotEmpty()) {
-                item(key="group-$heading") {
-                    Spacer(Modifier.height(6.dp))
-                    Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        SectionTitle(heading); Subtext(group.size.toString())
+        if (state.films.isNotEmpty()) {
+            item(key = "filters") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(listOf(null) + FilmStage.entries) { stage ->
+                        FilterChip(
+                            selected = filter == stage,
+                            onClick = { onFilter(stage) },
+                            label = { Text(stage?.label ?: "全部") },
+                            modifier = Modifier.heightIn(min = 48.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = c.secondaryContainer,
+                                selectedLabelColor = c.onSecondaryContainer,
+                            ),
+                        )
                     }
+                }
+            }
+        }
+        val visible = state.films.filter { filter == null || it.stage == filter }
+        if (filter != null && visible.isEmpty() && state.films.isNotEmpty()) item {
+            Subtext("目前沒有「${filter.label}」的影片。")
+        }
+        for (stage in FilmStage.entries) {
+            val heading = stage.label
+            val group = visible.filter { it.stage == stage }
+            if (group.isNotEmpty()) {
+                if (filter == null) item(key = "group-$heading") {
+                    SectionTitle(heading)
                 }
                 items(group, key={ it.key }) { film ->
                     Surface(onClick={ select(film.key) }, shape=RoundedCornerShape(8.dp),
-                        color=if (selected == film.key) c.surfaceContainerHigh else c.surfaceContainerLowest) {
+                        color=if (selected == film.key) c.secondaryContainer else c.surfaceContainerLowest) {
                         Column(Modifier.fillMaxWidth().padding(horizontal=14.dp, vertical=12.dp)) {
                             Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(10.dp)) {
                                 if (film.file != null) FilmFrame(film.file, Modifier.size(width=54.dp,height=42.dp))
@@ -220,6 +264,10 @@ internal data class StudioActions(
                                     Text(film.title, maxLines=2, overflow=TextOverflow.Ellipsis, fontWeight=FontWeight.Medium)
                                     Text("${film.status} · ${film.caption}", style=MaterialTheme.typography.bodySmall,
                                         color=if (film.error) c.error else c.onSurfaceVariant)
+                                    film.archive?.let { archive ->
+                                        Text("Drive 原片 · ${archive.status.label}", style = MaterialTheme.typography.bodySmall,
+                                            color = if (archive.status == CraftArchiveStatus.Failed) c.error else c.onSurfaceVariant)
+                                    }
                                 }
                                 Glyph(Mark.Chevron,size=14.dp,ink=c.onSurfaceVariant)
                             }
@@ -235,5 +283,6 @@ internal data class StudioActions(
 }
 @Composable internal fun Meter(fraction: Float) {
     LinearProgressIndicator(progress={fraction},modifier=Modifier.fillMaxWidth().height(5.dp),
-        color=MaterialTheme.colorScheme.secondary, trackColor=MaterialTheme.colorScheme.outlineVariant)
+        color=MaterialTheme.colorScheme.secondary, trackColor=MaterialTheme.colorScheme.outlineVariant,
+        gapSize=0.dp, drawStopIndicator={})
 }

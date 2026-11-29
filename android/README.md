@@ -1,14 +1,12 @@
 # HighlightCraft Android
 
-0.2.3 採用「精采回合定格」桌面圖示，提供彩色與 Pixel 主題單色版本。[圖示向量原稿](design/launcher-selected-frame/highlightcraft.svg)
+**原片歸檔與剪輯。** 在設定使用工作區帳號登入，首次連線預填 `https://momonong.me/pingpong`，可改用自己的自架工作區。從相簿分享或在「我的影片」選取原片，核對檔名後送出。當工作區為該帳號啟用了 Drive 歸檔，主機接收原片後會分別發起 Google Drive 歸檔與剪輯。剪輯詳情分別顯示兩項狀態，支援重試失敗的歸檔，以及在已有 Drive 權限時查看已歸檔的原片。
 
-安裝後在「設定」登入自己的 pCloud 帳號。App 內建 pCloud 美國與歐洲的官方 HTTPS 入口，依帳號使用的資料區域連線。啟用雙重驗證的帳號會看到驗證碼畫面。App 以 Android Keystore 加密保存登入憑證。
+**查看進度。** 影片庫可篩選「待處理」、「進行中」與「已完成」。上傳可暫停續傳，完成後可在手機播放剪輯。已在 Drive 的影片可貼上單一檔案連結，送往工作區匯入。工作區必須有權讀取該連結。
 
-**從相簿分享。** 登入 pCloud 後，在相簿選取一支或多支影片，分享給 HighlightCraft。App 備妥原片後會自動上傳到該帳號的 `/HighlightCraft/原始影片/`。手機先在 App 私有儲存空間暫存完整原片，請預留對應容量。上傳可從 App 或通知暫停，再用同一個帳號續傳。pCloud 確認檔案長度和校驗值後，App 會釋放自己的暫存，相簿保留原片。在 App 內「選取手機影片」則可先預覽，再按「上傳這支影片」。
+**手動備援。** 若還沒連上剪輯工作區，或該工作區尚未啟用歸檔，可把手機暫存原片交給 Google Drive App。在 Drive 核對帳號、目的資料夾及上傳結果。使用 pCloud 可從設定切換登入方式，既有 pCloud 帳號和手機待傳紀錄可續用。
 
-**原片與剪輯。** 「已存到 pCloud」表示該帳號的私人資料夾已收到原片。資料夾與檔名均可在傳送詳情核對。伺服器剪輯需要另外接通 HighlightCraft 處理主機。已使用自架主機的安裝會沿用原登入與佇列，也可從「連接既有剪輯主機」進入。連上主機後可以直接送出剪輯工作、匯入已有的 Google Drive 單檔連結、查看處理進度和播放成品。主機須能讀取要匯入的 Drive 連結。
-
-**摺疊手機。** 外螢幕以清單進入詳情，展開後可同時看錄影清單與選中影片。Jetpack WindowManager 回報水平分隔折線時，詳情與操作清單分列在上下兩側。選取與表單狀態隨佈局延續。局部影片預覽、字級、系統返回和檔案選取皆使用 Android 原生元件。
+**摺疊手機。** 外螢幕從清單進入詳情，展開後可同時查看影片清單和選中的影片。Jetpack WindowManager 回報水平分隔折線時，詳情與清單分列上下兩側。
 
 ## 建置與驗證
 
@@ -26,16 +24,14 @@
 
 ## 安裝檔與應用程式更新
 
-私人發行版在建置時從 Gradle 屬性 `highlightcraftDriveFileId` 讀取更新檔的 ID。維護者可在使用者自己的 Gradle 設定或建置環境變數 `ORG_GRADLE_PROJECT_highlightcraftDriveFileId` 提供。手機端已內建更新位置。自行建置且未指定 Drive 時，已連接的剪輯主機仍可提供工作區更新。
+按首頁的「更新」或設定的「應用程式更新」。App 直接查詢 `https://momonong.me/pingpong/static/mobile/latest.json`，無須登入工作區或 Google Drive。新版須由使用者確認下載，App 會核對檔案大小、SHA-256、套件名稱、版本及安裝中的簽章。驗證後由 Android 確認安裝，首次可能要允許 HighlightCraft 安裝更新。
 
-首次安裝或從 0.1.0 升級，請在 Pixel 下載私人 Google Drive 裡的 APK，依 Android 提示安裝。0.2.0 起，「設定 → 在 Google Drive 開啟更新」會直接開啟同一份私人 APK。使用有權讀取該檔案的 Google 帳號。每次交付以 Drive 的檔案版本更新內容，保留同一個檔案 ID 與存取權限。
-
-維護者產生新版時，提高 Gradle 的版本號與 versionCode，使用同一把 HighlightCraft 專用金鑰簽署 release APK。簽章資料保存在專案外。以 Android SDK 的 `apksigner` 確認簽章後，可以為已連線的自架工作區另外產生更新檔。
+維護者提高版本與 `versionCode` 後，使用同一把 HighlightCraft 專用金鑰簽署 APK。簽章資料保存在專案外。由專案根目錄執行：
 
 ```sh
 python3 android/package_release.py path/to/signed.apk path/to/output --build-tools "$ANDROID_HOME/build-tools/37.0.0"
 ```
 
-將輸出中的 APK 和最新版本資訊放到已授權的同一工作區更新目錄。先放 APK，最後才切換 latest.json。App 會比對檔案大小、SHA-256、套件 ID、版本與安裝中的簽章，然後交由 Android 系統確認安裝。
+先把版本化 APK 放到官方站點的 `/pingpong/static/mobile/`，再切換 `latest.json`。發行檔案和影片工作區的資料分別管理。
 
-介面採用原生 Compose 與系統字型，沿用 PixelReceipt 場景中的「分享 → 核對 → 交付個人帳號」和 Notes 的裝置端更新流程。視覺採用 design-taste-frontend 的 Achromatic ledger（seed 922421411），以藍色標示已傳資料，搭配 UI/UX Pro Max 的可操作尺寸、可存取表單及深淺色對比。正式版的畫面由該帳號與裝置的資料產生。
+介面使用原生 Jetpack Compose 與系統字型。保留既有 HighlightCraft 圖示，以進度條和色調標示操作焦點，並讓原片歸檔與剪輯狀態分別對應工作區回報。

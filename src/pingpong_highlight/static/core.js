@@ -103,7 +103,7 @@ const elements = {
   annotationWorkspaceList: document.querySelector("#annotationWorkspaceList"),
 };
 
-let selectedFile = null;
+let selectedFiles = [];
 let chunkSize = 8 * 1024 * 1024;
 let paused = false;
 let uploadRunning = false;
@@ -294,7 +294,7 @@ function resetUserState(nextUser = null) {
   driveSubmitting = false;
   paused = false;
   uploadRunning = false;
-  selectedFile = null;
+  selectedFiles = [];
   adminOffset = 0;
   adminTotal = 0;
   latestActivityPayload = null;
@@ -331,6 +331,10 @@ function resetUserState(nextUser = null) {
   elements.accountName.textContent = "";
   elements.accountRole.textContent = "";
   elements.videoInput.value = "";
+  setText(document.querySelector("#archiveDestination"), "desktop.archiveLocal");
+  document.querySelector("#uploadSelectionMessage").hidden = true;
+  document.querySelector("#transferFile").textContent = "";
+  renderUploadSelection();
   elements.videoInput.disabled = false;
   elements.dropZone.classList.remove("selected", "dragging");
   setText(elements.filePrompt, "upload.filePrompt");
@@ -445,6 +449,11 @@ async function refreshIdentityAfterForbidden(expectedGeneration) {
       }
       const wasAdmin = isAdmin();
       showApplication(user);
+      if (wasAdmin !== isAdmin() && latestActivityPayload) {
+        renderActivity(
+          latestActivityPayload.imports, latestActivityPayload.uploads, latestActivityPayload.jobs,
+        );
+      }
       if (user.role !== "admin") {
         adminLoading = false;
         elements.adminPanel.hidden = true;

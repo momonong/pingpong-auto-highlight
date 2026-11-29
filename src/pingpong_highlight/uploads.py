@@ -74,6 +74,7 @@ class UploadStore:
         content_type: str,
         *,
         user_id: str | None = None,
+        drive_archive_binding: str | None = None,
     ) -> UploadRecord:
         if size <= 0:
             raise UploadError(400, "Upload-Length must be positive")
@@ -110,6 +111,7 @@ class UploadStore:
             content_type or "application/octet-stream",
             destination,
             user_id=user_id,
+            drive_archive_binding=drive_archive_binding,
         )
         self.part_path(record).touch(exist_ok=False)
         return record

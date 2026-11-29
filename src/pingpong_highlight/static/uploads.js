@@ -239,68 +239,82 @@ async function releaseWakeLock(lock = wakeLock) {
   if (wakeLock === lock) wakeLock = null;
 }
 
+async function uploadSelectedFile(file, { generation, userId, signal }) {
+  const startedAt = performance.now();
+  setTransferProgress(0, file.size, startedAt);
+  setText(elements.transferLabel, "upload.creatingConnection");
+  const session = await findOrCreateSession(file, { signal, userId });
+  if (!sessionIsCurrent(generation, userId)) return false;
+  let offset = session.offset;
+  let jobId = session.jobId;
+  setTransferProgress(offset, file.size, startedAt);
+  setText(elements.transferLabel, offset ? "upload.continuing" : "upload.sending");
+
+  while (offset < file.size) {
+    while (paused && sessionIsCurrent(generation, userId)) {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    }
+    if (!sessionIsCurrent(generation, userId)) return false;
+    const end = Math.min(offset + chunkSize, file.size);
+    const result = await sendChunk(session.location, offset, file.slice(offset, end), { signal });
+    if (!sessionIsCurrent(generation, userId)) return false;
+    if (!Number.isFinite(result.offset) || result.offset <= offset) {
+      throw new Error(t("upload.errorOffset"));
+    }
+    offset = result.offset;
+    jobId = result.jobId || jobId;
+    setTransferProgress(offset, file.size, startedAt);
+  }
+
+  if (!jobId) {
+    const response = await apiFetch(session.location, { signal });
+    await response.json();
+  }
+  return sessionIsCurrent(generation, userId);
+}
+
 async function startUpload() {
-  if (!selectedFile || uploadRunning || !authReady) return;
+  if (!selectedFiles.length || uploadRunning || !authReady) return;
   const generation = authGeneration;
   const userId = currentUser.id;
   const signal = requestController.signal;
-  const file = selectedFile;
+  const total = selectedFiles.length;
+  const transferFile = document.querySelector("#transferFile");
   uploadRunning = true;
   paused = false;
-  elements.uploadButton.disabled = true;
+  renderUploadSelection();
   elements.videoInput.disabled = true;
   elements.transferPanel.hidden = false;
   elements.pauseButton.hidden = false;
   setText(elements.pauseButton, "transfer.pause");
   setText(elements.transferLabel, "upload.creatingConnection");
-  const startedAt = performance.now();
   const uploadWakeLock = await acquireWakeLock();
 
   try {
-    if (!sessionIsCurrent(generation, userId)) return;
-    const session = await findOrCreateSession(file, { signal, userId });
-    if (!sessionIsCurrent(generation, userId)) return;
-    let offset = session.offset;
-    let jobId = session.jobId;
-    setTransferProgress(offset, file.size, startedAt);
-    setText(elements.transferLabel, offset ? "upload.continuing" : "upload.sending");
-
-    while (offset < file.size) {
-      while (paused) await new Promise((resolve) => setTimeout(resolve, 250));
-      if (!sessionIsCurrent(generation, userId)) return;
-      const end = Math.min(offset + chunkSize, file.size);
-      const result = await sendChunk(session.location, offset, file.slice(offset, end), {
-        signal,
-      });
-      if (!sessionIsCurrent(generation, userId)) return;
-      if (!Number.isFinite(result.offset) || result.offset <= offset) {
-        throw new Error(t("upload.errorOffset"));
-      }
-      offset = result.offset;
-      jobId = result.jobId || jobId;
-      setTransferProgress(offset, file.size, startedAt);
-    }
-
-    if (!jobId) {
-      const response = await apiFetch(session.location, { signal });
-      jobId = (await response.json()).job_id;
+    for (let current = 1; current <= total && sessionIsCurrent(generation, userId); current += 1) {
+      const file = selectedFiles[0];
+      setText(transferFile, "desktop.batchCurrent", { current, total, file: file.name });
+      if (!await uploadSelectedFile(file, { generation, userId, signal })) return;
+      selectedFiles.shift();
+      renderUploadSelection();
+      await loadActivity();
     }
     if (!sessionIsCurrent(generation, userId)) return;
-    setText(elements.transferLabel, "upload.delivered");
+    setText(elements.transferLabel, total === 1 ? "upload.delivered" : "desktop.batchDone", { count: total });
     setText(elements.transferDetail, "upload.queuedDetail");
-    elements.pauseButton.hidden = true;
-    await loadActivity();
   } catch (error) {
-    if (!isAborted(error) && sessionIsCurrent(generation, userId)) {
+    if (!isAborted(error) && sessionIsCurrent(generation, userId) &&
+        !(await handleAuthorizationError(error, generation))) {
       setText(elements.transferLabel, "upload.paused");
       setText(elements.transferDetail, "upload.pausedDetail", { error: error.message });
-      elements.uploadButton.disabled = false;
     }
   } finally {
+    await releaseWakeLock(uploadWakeLock);
     if (sessionIsCurrent(generation, userId)) {
       uploadRunning = false;
       elements.videoInput.disabled = false;
+      elements.pauseButton.hidden = true;
+      renderUploadSelection();
     }
-    await releaseWakeLock(uploadWakeLock);
   }
 }

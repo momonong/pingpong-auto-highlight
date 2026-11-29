@@ -4,6 +4,7 @@ Invoked by workspace.cjs with a fresh data directory and generated browser video
 """
 
 import json
+import os
 import shutil
 import sys
 import time
@@ -50,6 +51,7 @@ if __name__ == "__main__":
         bootstrap_admin_password="browser-test-password",
         host="127.0.0.1",
         port=int(sys.argv[2]),
+        root_path=os.environ.get("HIGHLIGHTCRAFT_TEST_PREFIX", ""),
         max_chunk_bytes=1024,
         download_min_free_bytes=0,
     )

@@ -73,6 +73,11 @@ class Settings:
     legacy_token_auth_enabled: bool = False
     trusted_proxy_provider: str = "none"
     maintenance_token: str | None = None
+    drive_archive_owner_id: str | None = None
+    drive_archive_remote: str | None = None
+    drive_archive_rclone_config: Path | None = None
+    drive_archive_account_email: str | None = None
+    drive_archive_folder_id: str | None = None
 
     def __post_init__(self) -> None:
         # Canonical unescaped path; never infer routing from untrusted HTTP headers.
@@ -117,6 +122,37 @@ class Settings:
         object.__setattr__(self, "trusted_proxy_provider", provider)
         if self.maintenance_token is None:
             object.__setattr__(self, "maintenance_token", self.upload_token)
+
+        archive = (
+            self.drive_archive_owner_id,
+            self.drive_archive_remote,
+            self.drive_archive_rclone_config,
+            self.drive_archive_account_email,
+            self.drive_archive_folder_id,
+        )
+        if any(archive):
+            if not all(archive):
+                raise ValueError("Drive archive configuration must be complete")
+            if not re.fullmatch(r"[a-f0-9]{32}", self.drive_archive_owner_id or ""):
+                raise ValueError("Drive archive owner must be a workspace user ID")
+            remote = self.drive_archive_remote or ""
+            if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,47}", remote):
+                raise ValueError("Drive archive remote must be a configured rclone remote name")
+            config = self.drive_archive_rclone_config
+            if config is None or not config.is_absolute():
+                raise ValueError("Drive archive rclone config must be an absolute path")
+            if not re.fullmatch(r"[^@\s]+@[^@\s]+", self.drive_archive_account_email or ""):
+                raise ValueError("Drive archive account must be the Google account email")
+            if not re.fullmatch(r"[A-Za-z0-9_-]{5,160}", self.drive_archive_folder_id or ""):
+                raise ValueError("Drive archive folder must be a Google Drive folder ID")
+
+    @property
+    def drive_archive_binding(self) -> str | None:
+        if not self.drive_archive_owner_id:
+            return None
+        account = (self.drive_archive_account_email or "").casefold()
+        fields = (self.drive_archive_owner_id, account, self.drive_archive_folder_id or "")
+        return hashlib.sha256("\0".join(fields).encode()).hexdigest()
 
     @property
     def cookie_path(self) -> str:
@@ -168,6 +204,7 @@ class Settings:
         root.mkdir(parents=True, exist_ok=True)
 
         token = os.getenv("PINGPONG_UPLOAD_TOKEN") or _read_or_create_token(root)
+        archive_config = os.getenv("PINGPONG_DRIVE_ARCHIVE_RCLONE_CONFIG")
         settings = cls(
             data_dir=root,
             upload_token=token,
@@ -215,6 +252,13 @@ class Settings:
                 "none",
             ),
             maintenance_token=_read_or_create_secret(root / ".maintenance-token"),
+            drive_archive_owner_id=os.getenv("PINGPONG_DRIVE_ARCHIVE_OWNER_ID") or None,
+            drive_archive_remote=os.getenv("PINGPONG_DRIVE_ARCHIVE_REMOTE") or None,
+            drive_archive_rclone_config=(
+                Path(archive_config).expanduser() if archive_config else None
+            ),
+            drive_archive_account_email=os.getenv("PINGPONG_DRIVE_ARCHIVE_ACCOUNT_EMAIL") or None,
+            drive_archive_folder_id=os.getenv("PINGPONG_DRIVE_ARCHIVE_FOLDER_ID") or None,
         )
         settings.ensure_directories()
         return settings
