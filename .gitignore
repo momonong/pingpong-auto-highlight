@@ -214,3 +214,9 @@ __marimo__/
 /.tools
 highlightcraft-data-*.tar
 highlightcraft-data-*.tar.gz
+
+# Private table-tennis research inputs, receipts, labels, and exported media
+/input_videos/
+/staging/chunks/
+/dataset/
+/reports/

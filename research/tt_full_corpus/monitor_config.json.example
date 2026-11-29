@@ -1,0 +1,6 @@
+{
+  "remote": "authorized-drive-remote",
+  "folder": "authorized-cohort-folder",
+  "input_dirs": ["/absolute/path/to/private/inbox"],
+  "sync_from": ["/absolute/path/to/private/downloads"]
+}
