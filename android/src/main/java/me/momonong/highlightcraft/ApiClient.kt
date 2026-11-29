@@ -27,10 +27,28 @@ data class CraftJob(
     val progress: Double,
     val stage: String?,
     val error: String?,
-    val previewFilename: String? = null,
+    val videos: List<HighlightVideo> = emptyList(),
     val uploadId: String? = null,
     val driveArchive: CraftDriveArchive? = null,
-)
+) {
+    val previewFilename: String? get() = videos.firstOrNull()?.filename
+}
+
+enum class HighlightKind { Reel, Point, Other }
+
+data class HighlightVideo(
+    val filename: String,
+    val kind: HighlightKind,
+    val number: Int? = null,
+    val start: Double? = null,
+    val end: Double? = null,
+) {
+    val label: String get() = when (kind) {
+        HighlightKind.Reel -> "整場精華"
+        HighlightKind.Point -> "第 $number 球"
+        HighlightKind.Other -> "剪輯"
+    }
+}
 
 enum class CraftArchiveStatus(val label: String) {
     Queued("等待歸檔"), Archiving("歸檔中"), Archived("已歸檔"), Failed("歸檔失敗");
@@ -39,6 +57,19 @@ enum class CraftArchiveStatus(val label: String) {
 }
 
 data class CraftDriveArchive(val status: CraftArchiveStatus, val fileId: String?)
+
+internal fun readJobPages(count: Int, fetch: (Int) -> CraftApi.JobsPage): CraftApi.JobsPage {
+    require(count > 0)
+    val records = linkedMapOf<String, CraftJob>()
+    var next: Int? = 0
+    for (pageNumber in 1..count) {
+        val offset = next ?: break
+        val page = fetch(offset)
+        page.jobs.forEach { records[it.id] = it }
+        next = page.nextOffset
+    }
+    return CraftApi.JobsPage(records.values.toList(), next)
+}
 
 data class CraftImport(
     val id: String,
@@ -95,9 +126,17 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
     }
 
     fun recentJobs(session: CraftSession, limit: Int = 30): List<CraftJob> {
-        require(limit in 1..100)
-        return request("/api/jobs?scope=mine&limit=$limit", 200, session = session) { response ->
-            response.payload().items("jobs").mapNotNull { item ->
+        return jobsPage(session, limit).jobs
+    }
+
+    internal data class JobsPage(val jobs: List<CraftJob>, val nextOffset: Int?)
+
+    internal fun jobsPage(session: CraftSession, limit: Int = 30, offset: Int = 0): JobsPage {
+        require(limit in 1..100 && offset >= 0)
+        return request("/api/jobs?scope=mine&limit=$limit&offset=$offset", 200, session = session) { response ->
+            val payload = response.payload()
+            val rows = payload.items("jobs")
+            val jobs = rows.mapNotNull { item ->
                 if (item.text("user_id") != session.userId) return@mapNotNull null
                 val progress = item.get("progress")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
                     ?.asDouble?.takeIf { it.isFinite() } ?: 0.0
@@ -108,24 +147,28 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                     progress = progress,
                     stage = item.text("stage"),
                     error = item.text("error"),
-                    previewFilename = item.previews().firstOrNull(),
+                    videos = item.videos(),
                     uploadId = item.text("upload_id")?.takeIf(API_ENTITY_ID::matches),
                     driveArchive = item.driveArchive(),
                 )
             }
+            val end = offset + rows.size
+            val total = payload.get("total")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+            JobsPage(jobs, end.takeIf { rows.isNotEmpty() && (total?.let { end < it } ?: (rows.size == limit)) })
         }
     }
 
-    fun downloadPreview(
+    internal fun downloadPreview(
         session: CraftSession,
         jobId: String,
         filename: String,
         destination: File,
+        cancellation: ApiCancellation? = null,
         onProgress: (Long, Long?) -> Unit = { _, _ -> },
     ) {
         require(API_ENTITY_ID.matches(jobId) && PREVIEW_NAME.matches(filename)) { "影片檔名或工作編號無效。" }
-        val job = request("/api/jobs/$jobId", 200, session = session) { it.payload() }
-        if (job.text("user_id") != session.userId || job.text("id") != jobId || filename !in job.previews()) {
+        val job = request("/api/jobs/$jobId", 200, session = session, cancellation = cancellation) { it.payload() }
+        if (job.text("user_id") != session.userId || job.text("id") != jobId || job.videos().none { it.filename == filename }) {
             throw IOException("目前帳號無法下載這個成品。")
         }
         val target = destination.absoluteFile
@@ -138,7 +181,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         if (limit == 0L) throw IOException("手機沒有足夠空間暫存成品。")
         val temporary = File.createTempFile("highlightcraft-preview-", ".part", folder)
         try {
-            request("/api/jobs/$jobId/files/$filename", 200, session = session) { response ->
+            request("/api/jobs/$jobId/files/$filename", 200, session = session, cancellation = cancellation) { response ->
                 val mediaType = response.body.contentType()
                 if (mediaType?.type != "video" && mediaType?.toString() != "application/octet-stream") {
                     throw IOException("伺服器沒有回傳可播放的影片。")
@@ -391,16 +434,39 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         offset = integer("offset"),
     )
 
-    private fun JsonObject.previews(): List<String> {
-        val result = get("result")?.takeIf { it.isJsonObject }?.asJsonObject
-        val files = result?.get("files")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
+    private fun JsonObject.videos(): List<HighlightVideo> {
+        val result = get("result")?.takeIf { it.isJsonObject }?.asJsonObject ?: return emptyList()
+        val files = result.get("files")?.takeIf { it.isJsonArray }?.asJsonArray ?: return emptyList()
+        val points = result.get("points")?.takeIf { it.isJsonArray }?.asJsonArray
+        val seen = mutableSetOf<String>()
+        var pointCount = 0
         return files.mapNotNull { entry ->
             val file = entry.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
             val name = file.text("name")?.takeIf(PREVIEW_NAME::matches) ?: return@mapNotNull null
-            val reel = file.text("kind") == "reel" || name == "best_points_reel.mp4"
-            name to reel
-        }.sortedByDescending { it.second }.map { it.first }
+            if (!seen.add(name)) return@mapNotNull null
+            val kind = file.text("kind")
+            val index = POINT_NAME.matchEntire(name)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
+            when {
+                kind == "reel" || name == "best_points_reel.mp4" ->
+                    HighlightVideo(name, HighlightKind.Reel)
+                kind == "point" || kind == "clip" || (kind == null && index != null) -> {
+                    pointCount++
+                    val number = index ?: pointCount
+                    // The exporter numbers point files in source order. A legacy clip has no such time mapping.
+                    val timing = index?.takeIf { points != null && it <= points.size() }
+                        ?.let { points?.get(it - 1) }?.takeIf { it.isJsonObject }?.asJsonObject
+                    val start = timing?.seconds("start")
+                    val end = timing?.seconds("end")?.takeIf { start != null && it > start }
+                    HighlightVideo(name, HighlightKind.Point, number, start?.takeIf { end != null }, end)
+                }
+                else -> HighlightVideo(name, HighlightKind.Other)
+            }
+        }.sortedBy { it.kind.ordinal }
     }
+
+    private fun JsonObject.seconds(key: String): Double? = get(key)
+        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asDouble
+        ?.takeIf { it.isFinite() && it >= 0 }
 
     private fun JsonObject.jsonBody() = toString().toRequestBody(JSON_TYPE)
 
@@ -448,6 +514,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         private const val MAX_PREVIEW_SIZE = 1024 * 1024 * 1024L
         private const val PREVIEW_SPACE_RESERVE = 32 * 1024 * 1024L
         private val PREVIEW_NAME = Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,175}\\.mp4", RegexOption.IGNORE_CASE)
+        private val POINT_NAME = Regex("""point_(\d+)_rank_\d+\.mp4""", RegexOption.IGNORE_CASE)
         private val TUS_HEADERS = mapOf("Tus-Resumable" to "1.0.0")
         private val REJECTED_CREATES = setOf(400, 401, 403, 404, 405, 412, 413, 415, 422, 429)
         private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()

@@ -28,10 +28,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.activity.compose.LocalActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.awaitCancellation
 
 @Composable internal fun OriginalSelection(films: List<Film>, submitLabel: String, close: () -> Unit, save: (List<String>) -> Unit) {
     var selected by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
@@ -87,7 +90,7 @@ import kotlinx.coroutines.awaitCancellation
 }
 
 @Composable internal fun FilmDetail(film: Film, state: StudioState, act: StudioActions,
-    settings: () -> Unit, preview: () -> Unit, back: (() -> Unit)?) {
+    settings: () -> Unit, preview: () -> Unit, back: (() -> Unit)?, openHighlights: () -> Unit) {
     var remove by rememberSaveable(film.key) { mutableStateOf(false) }
     val c = MaterialTheme.colorScheme
     key(film.key) { Pane {
@@ -127,6 +130,8 @@ import kotlinx.coroutines.awaitCancellation
             Button(onClick=preview,modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) {
                 Glyph(Mark.Play,size=16.dp); Spacer(Modifier.width(8.dp)); Text("播放剪輯")
             }
+            if (film.highlights.isNotEmpty()) OutlinedButton(onClick = openHighlights,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("挑球與分享") }
         }
         val label = when (film.action) {
             Action.Upload -> when {
@@ -281,27 +286,39 @@ import kotlinx.coroutines.awaitCancellation
     }
 }
 
-@Composable internal fun Playback(film: Film, prepare: suspend (Film,(Long,Long?)->Unit)->File, close: ()->Unit) {
-    var file by remember(film.key) { mutableStateOf<File?>(null) }
-    var info by remember(film.key) { mutableStateOf("正在準備影片…") }
+@Composable internal fun Playback(film: Film, video: HighlightVideo?,
+    prepare: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> File,
+    release: () -> Unit, close: () -> Unit) {
+    var file by remember(film.key, video) { mutableStateOf<File?>(null) }
+    var info by remember(film.key, video) { mutableStateOf("正在準備影片…") }
     var player by remember { mutableStateOf<VideoView?>(null) }
-    var position by rememberSaveable(film.key) { mutableIntStateOf(0) }
-    LaunchedEffect(film.key) {
-        var ready: File? = null
+    var position by rememberSaveable(film.key, video?.filename) { mutableIntStateOf(0) }
+    LaunchedEffect(film.key, video) {
         try {
-            ready = prepare(film) { count, total -> info = "正在下載剪輯  ${byteLabel(count)}" + (total?.let { " / ${byteLabel(it)}" } ?: "") }
-            file = ready
-            awaitCancellation()
+            file = prepare(film, video) { count, total -> info = "正在下載剪輯  ${byteLabel(count)}" + (total?.let { " / ${byteLabel(it)}" } ?: "") }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { info = e.message ?: "無法準備影片。" }
-        finally { if (film.source==Source.Job) ready?.delete() }
     }
-    DisposableEffect(Unit) { onDispose { player?.let { position=it.currentPosition; it.stopPlayback() } } }
+    val activity = LocalActivity.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val releaseCurrent by rememberUpdatedState(release)
+    DisposableEffect(lifecycle, film.key, video?.filename) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) player?.let { position = it.currentPosition.coerceAtLeast(0) }
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            player?.stopPlayback()
+            if (film.source == Source.Job && activity?.isChangingConfigurations != true) releaseCurrent()
+        }
+    }
     Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Surface(modifier=Modifier.padding(12.dp).widthIn(max=860.dp), shape=RoundedCornerShape(12.dp)) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
                 verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                Text(film.title,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
+                Text(listOfNotNull(video?.label, film.title).joinToString(" · "), maxLines=2,
+                    overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
                 val current = file
                 if (current==null) Subtext(info) else {
                     AndroidView(factory={ context -> VideoView(context).apply {

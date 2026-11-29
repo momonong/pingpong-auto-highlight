@@ -42,6 +42,95 @@ class StudioScreenTest {
     private val state = StudioState(session=session,initialized=true,
         films=listOf(draft,training,reviewed.copy(stage = FilmStage.Finished)))
 
+    @Test fun highlightsAreReachableEvenBeforeTheFirstMatch() = ui {
+        setContent { CraftTheme { StudioApp(state.copy(films = emptyList()), null, StudioActions()) } }
+        onNodeWithText("比賽精華").performClick()
+        onNodeWithText("還沒有可播放的精華").assertIsDisplayed()
+        onNodeWithText("回到影片庫").performClick()
+        onNodeWithText("選取手機影片").assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers="zh-rTW-w840dp-h784dp-mdpi")
+    fun previewSelectUnfoldAndShareOnlyTheChosenPoints() = ui {
+        val reel = HighlightVideo("best_points_reel.mp4", HighlightKind.Reel)
+        val points = (1..3).map { n -> HighlightVideo("point_00${n}_rank_02.mp4", HighlightKind.Point,
+            n, n * 20.0, n * 20.0 + 7) }
+        val match = reviewed.copy(highlights = listOf(reel) + points)
+        var wide by mutableStateOf(false)
+        var played: String? = null
+        var shared = emptyList<String>()
+        setContent {
+            Box(Modifier.width(if (wide) 840.dp else 375.dp).fillMaxHeight()) {
+                CraftTheme {
+                    StudioApp(state.copy(films = listOf(training, match)), null, StudioActions(
+                        preview = { _, video, _ ->
+                            played = video?.filename
+                            kotlinx.coroutines.awaitCancellation()
+                        },
+                        shareHighlights = { _, names, _ -> shared = names },
+                    ))
+                }
+            }
+        }
+        onNodeWithText("比賽精華").performClick()
+        onNodeWithText(training.title).assertDoesNotExist()
+        onNodeWithText("整場精華 · 3 段單球").assertIsDisplayed()
+        onNodeWithText(match.title).performClick()
+        onNodeWithText("選球後分享").assertIsNotEnabled()
+        onNodeWithContentDescription("播放第 2 球").performScrollTo().performClick()
+        waitForIdle()
+        assertEquals(points[1].filename, played)
+        onNodeWithText("關閉播放器").performClick()
+        onNodeWithText("第 2 球").performScrollTo().performClick()
+        onNodeWithText("第 3 球").performScrollTo().performClick()
+        capture("point-selection-folded")
+        runOnUiThread { wide = true }
+        onNodeWithText("已剪好的比賽").assertIsDisplayed()
+        onNodeWithText("分享所選（2）").assertIsEnabled().performClick()
+        assertEquals(points.drop(1).map { it.filename }, shared)
+        capture("point-selection-unfolded")
+        onNodeWithText("分享整場精華").performScrollTo().performClick()
+        assertEquals(listOf(reel.filename), shared)
+    }
+
+    @Test fun aPointOnlyResultCanBeSharedAndAFailedPreparationCanBeRetried() = ui {
+        val point = HighlightVideo("clip_01.mp4", HighlightKind.Point, 1)
+        val match = reviewed.copy(highlights = listOf(point))
+        var attempts = 0
+        setContent {
+            CraftTheme { StudioApp(state.copy(films = listOf(match)), null, StudioActions(
+                shareHighlights = { _, names, _ ->
+                    assertEquals(listOf(point.filename), names)
+                    if (++attempts == 1) throw java.io.IOException("下載中斷")
+                },
+            )) }
+        }
+        onNodeWithText(match.title).performClick()
+        onNodeWithText("挑球與分享").performClick()
+        onNodeWithText("播放整場精華").assertDoesNotExist()
+        onNodeWithText("第 1 球").performClick()
+        onNodeWithText("分享所選（1）").performClick()
+        onNodeWithText("下載中斷").assertIsDisplayed()
+        onNodeWithText("分享所選（1）").performClick()
+        assertEquals(2, attempts)
+    }
+
+    @Test fun highlightsCanLoadAnOlderMatchEvenWhenTheRecentPageHasNoClips() = ui {
+        var live by mutableStateOf(state.copy(films = listOf(training), hasEarlierJobs = true))
+        val older = reviewed.copy(highlights = listOf(HighlightVideo("best_points_reel.mp4", HighlightKind.Reel)))
+        setContent {
+            CraftTheme { StudioApp(live, null, StudioActions(earlierJobs = {
+                live = live.copy(films = live.films + older, hasEarlierJobs = false)
+            })) }
+        }
+        onNodeWithText("比賽精華").performClick()
+        onNodeWithText("這批比賽還沒有可播放的精華").assertIsDisplayed()
+        onNodeWithText("載入更早的比賽").performClick()
+        onNodeWithText(older.title).performClick()
+        onNodeWithText("播放整場精華").assertIsDisplayed()
+        onNodeWithText("這場比賽只有整場精華。").assertIsDisplayed()
+    }
+
     @Test fun compactChecksTheFileBeforeUploadingAndReturnsToItsList() = ui {
         var submitted: String? = null
         setContent { CraftTheme { StudioApp(state,null,StudioActions(submit={submitted=it})) } }

@@ -34,6 +34,10 @@
         <service android:name=".TransferService" android:exported="false" android:foregroundServiceType="dataSync"/>
         <provider android:name=".OriginalVideoProvider" android:authorities="${applicationId}.originals"
             android:exported="false" android:grantUriPermissions="true"/>
+        <provider android:name=".HighlightShareProvider" android:authorities="${applicationId}.highlights"
+            android:exported="false" android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/highlight_share_paths"/>
+        </provider>
         <provider android:name=".UpdateFileProvider" android:authorities="${applicationId}.updates"
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths"/>

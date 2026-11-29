@@ -1,8 +1,8 @@
 # HighlightCraft
 
-[Android 手機版](android/README.md) 可從相簿分享球賽原片、追蹤工作區的 Google Drive 歸檔和剪輯、播放成品。摺疊手機展開後可並排查看影片清單和詳情，首頁或設定可檢查應用程式更新。
+[Android 手機版](android/README.md) 可從相簿分享球賽原片、追蹤工作區的 Google Drive 歸檔和剪輯、播放成品。從「比賽精華」可逐球試看，勾選單球或整場精華，以 MP4 分享給球友。摺疊手機展開後可並排查看影片清單和詳情，首頁或設定可檢查應用程式更新。
 
-**1.5.0 桌面工作區與 Android 0.3.0** 使用同一個帳號。可以從 Pixel 相簿分享，或在桌面批次選取比賽錄影。上傳完成後，工作區會開始剪輯。已連接 Google Drive 的擁有者也會收到獨立的原片歸檔狀態。只有核對雲端檔案後才會顯示已歸檔，固定位置為「我的雲端硬碟 → HighlightCraft → 原始影片」。在工作區可播放、下載精華，或逐回合複核標記。[開啟桌面工作區](https://momonong.me/pingpong/) · [設定私人 Drive 歸檔](docs/drive-original-archive.md)
+**1.5.0 桌面工作區與 Android 0.4.0** 使用同一個帳號。可以從 Pixel 相簿分享，或在桌面批次選取比賽錄影。上傳完成後，工作區會開始剪輯。已連接 Google Drive 的擁有者也會收到獨立的原片歸檔狀態。只有核對雲端檔案後才會顯示已歸檔，固定位置為「我的雲端硬碟 → HighlightCraft → 原始影片」。在工作區可播放、下載精華，或逐回合複核標記。[開啟桌面工作區](https://momonong.me/pingpong/) · [設定私人 Drive 歸檔](docs/drive-original-archive.md)
 
 Git/source 研究材料版本為 **1.5.0**。沿用 1.4.2 收錄的[E0 研究材料入口](docs/research/2026-10-27-e0-materials/README.md)。內容提供去識別的 E0 研究模板：抽樣規格、盲化空表、匯入契約、controller／tool／budget／MCP 契約與三條明標為 synthetic 的走讀。本次 E0 的原片、人工 labels、來源對照與執行 receipts 留在本機，不隨 Git 公開；空表與合成走讀不代表已完成模型執行或選球品質驗證。
 
