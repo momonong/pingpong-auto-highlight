@@ -76,7 +76,7 @@ import kotlinx.coroutines.launch
         }
         if (state.hasEarlierJobs) item {
             state.historyError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            OutlinedButton(onClick = earlier, enabled = !state.loadingEarlierJobs, modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(onClick = earlier, enabled = !state.refreshing, modifier = Modifier.fillMaxWidth()) {
                 Text(if (state.loadingEarlierJobs) "正在讀取比賽…" else "載入更早的比賽")
             }
         }

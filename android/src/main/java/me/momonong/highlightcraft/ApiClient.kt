@@ -58,6 +58,19 @@ enum class CraftArchiveStatus(val label: String) {
 
 data class CraftDriveArchive(val status: CraftArchiveStatus, val fileId: String?)
 
+internal fun readJobPages(count: Int, fetch: (Int) -> CraftApi.JobsPage): CraftApi.JobsPage {
+    require(count > 0)
+    val records = linkedMapOf<String, CraftJob>()
+    var next: Int? = 0
+    for (pageNumber in 1..count) {
+        val offset = next ?: break
+        val page = fetch(offset)
+        page.jobs.forEach { records[it.id] = it }
+        next = page.nextOffset
+    }
+    return CraftApi.JobsPage(records.values.toList(), next)
+}
+
 data class CraftImport(
     val id: String,
     val filename: String?,

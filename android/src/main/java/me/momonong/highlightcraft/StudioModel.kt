@@ -181,9 +181,7 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
     private var drafts = emptyList<IntakeDraft>()
     private var local = emptyList<TransferItem>()
     private var jobs = emptyList<CraftJob>()
-    private var firstJobIds = emptyList<String>()
-    private var earlierOffset: Int? = null
-    private var earlierRequest: Job? = null
+    private var loadedJobPages = 1
     private data class PlaybackCopy(val owner: String, val jobId: String, val filename: String, val file: File)
     private var playbackCopy: PlaybackCopy? = null
     private var drive = emptyList<CraftImport>()
@@ -367,11 +365,16 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
         }
     }
 
-    fun refresh() {
+    fun refresh() = refreshJobs(earlier = false)
+
+    fun loadEarlierJobs() = refreshJobs(earlier = true)
+
+    private fun refreshJobs(earlier: Boolean) {
         val session = state.value.session ?: return
-        if (sync?.isActive == true) return
+        if (sync?.isActive == true || (earlier && (!state.value.hasEarlierJobs || session.cloud != null))) return
+        val requestedPages = loadedJobPages + if (earlier) 1 else 0
         sync = viewModelScope.launch {
-            state.update { it.copy(refreshing = true) }
+            state.update { it.copy(refreshing = true, loadingEarlierJobs = earlier, historyError = null) }
             try {
                 if (session.cloud != null) {
                     val files = withContext(Dispatchers.IO) { cloudApi.listOriginals(session.cloud) }
@@ -380,15 +383,14 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
                 } else {
                     val (updatedJobs, imports, archiveEnabled) = withContext(Dispatchers.IO) {
                         val api = CraftApi(session.base)
-                        Triple(api.jobsPage(session), api.driveImports(session), api.driveArchiveEnabled(session))
+                        val window = readJobPages(requestedPages) { offset -> api.jobsPage(session, offset = offset) }
+                        Triple(window, api.driveImports(session), api.driveArchiveEnabled(session))
                     }
                     if (state.value.session != session) return@launch
-                    val ids = updatedJobs.jobs.map { it.id }
-                    if (firstJobIds != ids) earlierOffset = updatedJobs.nextOffset
-                    jobs = (updatedJobs.jobs + jobs.drop(firstJobIds.size)).distinctBy { it.id }
-                    firstJobIds = ids
+                    jobs = updatedJobs.jobs
+                    loadedJobPages = requestedPages
                     drive = imports
-                    state.update { it.copy(driveArchiveEnabled = archiveEnabled, hasEarlierJobs = earlierOffset != null) }
+                    state.update { it.copy(driveArchiveEnabled = archiveEnabled, hasEarlierJobs = updatedJobs.nextOffset != null) }
                 }
                 composeFilms()
                 state.update { it.copy(syncError = null) }
@@ -403,43 +405,19 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
                             hasEarlierJobs = false, loadingEarlierJobs = false, historyError = null,
                             syncError=null, cloudFolderUrl=null, driveArchiveEnabled=null, retryingArchive=null, error="登入已過期。請用同一個帳號登入以繼續上傳。") }
                         reloadSafely()
-                    } else state.update { it.copy(syncError = e.message ?: "暫時無法更新影片清單。") }
+                    } else if (earlier) state.update { it.copy(historyError = e.message ?: "無法讀取更早的比賽。") }
+                    else state.update { it.copy(syncError = e.message ?: "暫時無法更新影片清單。") }
                 }
             } finally {
-                if (state.value.session == session) state.update { it.copy(refreshing = false) }
+                if (state.value.session == session) state.update { it.copy(refreshing = false, loadingEarlierJobs = false) }
             }
         }
     }
 
     private fun clearJobHistory() {
-        earlierRequest?.cancel()
-        earlierOffset = null
-        firstJobIds = emptyList()
+        loadedJobPages = 1
         jobs = emptyList()
         releasePlayback()
-    }
-
-    fun loadEarlierJobs() {
-        val session = state.value.workspaceSession ?: return
-        val offset = earlierOffset ?: return
-        if (earlierRequest?.isActive == true) return
-        val head = firstJobIds
-        earlierRequest = viewModelScope.launch {
-            state.update { it.copy(loadingEarlierJobs = true, historyError = null) }
-            try {
-                val page = withContext(Dispatchers.IO) { CraftApi(session.base).jobsPage(session, offset = offset) }
-                if (state.value.session != session || head != firstJobIds) return@launch
-                jobs = (jobs + page.jobs).distinctBy { it.id }
-                earlierOffset = page.nextOffset
-                composeFilms()
-                state.update { it.copy(hasEarlierJobs = earlierOffset != null) }
-            } catch (cancelled: CancellationException) { throw cancelled }
-            catch (failure: Exception) {
-                if (state.value.session == session) state.update { it.copy(historyError = failure.message ?: "無法讀取更早的比賽。") }
-            } finally {
-                if (state.value.session == session) state.update { it.copy(loadingEarlierJobs = false) }
-            }
-        }
     }
 
     fun receive(sources: List<IntakeSource>) {

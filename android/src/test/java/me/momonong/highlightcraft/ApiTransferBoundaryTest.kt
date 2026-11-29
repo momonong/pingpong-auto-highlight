@@ -16,6 +16,25 @@ class ApiTransferBoundaryTest {
     private val workspace = ApiWorkspace("https://Craft.example:443/pingpong-highlight/")
     private val uploadId = "f0e9729e64b7491299dcaa8db66b44ea"
 
+    @Test fun refreshRereadsOlderLoadedPagesAndReplacesChangedJobs() {
+        val recent = CraftJob("a", "recent.mp4", "completed", 1.0, null, null)
+        val old = CraftJob("b", "old.mp4", "processing", 0.5, null, null)
+        var olderPage = listOf(old)
+        val offsets = mutableListOf<Int>()
+        fun refresh() = readJobPages(2) { offset ->
+            offsets += offset
+            if (offset == 0) CraftApi.JobsPage(listOf(recent), 1) else CraftApi.JobsPage(olderPage, null)
+        }.jobs
+        assertEquals("processing", refresh().last().status)
+        olderPage = listOf(old.copy(status = "completed", driveArchive = CraftDriveArchive(CraftArchiveStatus.Archived, "owned")))
+        val changed = refresh().last()
+        assertEquals("completed", changed.status)
+        assertEquals(CraftArchiveStatus.Archived, changed.driveArchive?.status)
+        olderPage = emptyList()
+        assertEquals(listOf(recent), refresh())
+        assertEquals(listOf(0, 1, 0, 1, 0, 1), offsets)
+    }
+
     @Test fun cancellingAShareStopsAStalledMediaRequest() {
         val destination = Files.createTempDirectory("highlightcraft-stalled").toFile()
         val worker = Executors.newSingleThreadExecutor()
