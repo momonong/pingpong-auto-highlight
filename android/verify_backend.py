@@ -38,7 +38,17 @@ class SyntheticProcessor:
             progress(0.5, "fixture")
         reel = "best_points_reel.mp4"
         (output_dir / reel).write_bytes(self.expected)
-        return {"source_name": source_name, "files": [{"name": reel, "kind": "reel"}]}
+        files = [{"name": reel, "kind": "reel"}]
+        points = [{"start": 0.0, "end": 0.4}, {"start": 0.5, "end": 0.9}]
+        for number, point in enumerate(points, start=1):
+            name = f"point_{number:03d}_rank_{3-number:02d}.mp4"
+            subprocess.run([
+                "ffmpeg", "-loglevel", "error", "-nostdin", "-ss", str(point["start"]),
+                "-i", str(source), "-t", "0.4", "-an", "-c:v", "mpeg4", "-threads", "1",
+                str(output_dir / name),
+            ], check=True)
+            files.append({"name": name, "kind": "point"})
+        return {"source_name": source_name, "files": files, "points": points}
 
 
 class Disconnects:

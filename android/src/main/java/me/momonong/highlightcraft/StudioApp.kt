@@ -49,24 +49,37 @@ internal data class StudioActions(
     val acknowledge: () -> Unit = {},
     val consumedSuggestion: () -> Unit = {},
     val workspace: () -> Unit = {},
-    val preview: suspend (Film, (Long, Long?) -> Unit) -> File = { f, _ -> requireNotNull(f.file) },
+    val preview: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> File = { f, _, _ -> requireNotNull(f.file) },
+    val shareHighlights: suspend (Film, List<String>, (String) -> Unit) -> Unit = { _, _, _ -> },
+    val earlierJobs: () -> Unit = {},
+    val releasePlayback: () -> Unit = {},
 )
 
 @Composable internal fun StudioApp(state: StudioState, hinge: Fold?, act: StudioActions) {
     var settings by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
+    var highlights by rememberSaveable { mutableStateOf(false) }
     var previewKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var previewName by rememberSaveable { mutableStateOf<String?>(null) }
     var driveEditor by rememberSaveable { mutableStateOf(false) }
     var returnAfterLogin by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
+    val highlightListState = rememberLazyListState()
     var filter by rememberSaveable { mutableStateOf<FilmStage?>(null) }
     val snackbar = remember { SnackbarHostState() }
     val selectedFilm = state.films.firstOrNull { it.key == selected }
+    var chosen by rememberSaveable(state.workspaceSession?.base, state.workspaceSession?.userId, selected) {
+        mutableStateOf<List<String>>(emptyList())
+    }
+    val currentMatch = selectedFilm?.takeIf { highlights && !settings }
+    val shareAction = key(state.workspaceSession?.base, state.workspaceSession?.userId, currentMatch?.key) {
+        rememberHighlightShare(currentMatch, act.shareHighlights)
+    }
     LaunchedEffect(state.suggestedKey) {
-        state.suggestedKey?.let { selected = it; settings = false; driveEditor = false; act.consumedSuggestion() }
+        state.suggestedKey?.let { selected = it; highlights = false; settings = false; driveEditor = false; previewKey = null; act.consumedSuggestion() }
     }
     LaunchedEffect(state.openSharedDrive) {
-        if (state.openSharedDrive) { settings = false; driveEditor = true; act.openedDrive() }
+        if (state.openSharedDrive) { highlights = false; settings = false; previewKey = null; driveEditor = true; act.openedDrive() }
     }
     LaunchedEffect(state.session) {
         if (state.session != null && returnAfterLogin) { settings = false; returnAfterLogin = false }
@@ -112,6 +125,17 @@ internal data class StudioActions(
                 }
             }
             HorizontalDivider(color=colors.outlineVariant)
+            val openLibrary: (Boolean) -> Unit = { showHighlights ->
+                highlights = showHighlights
+                selected = null
+                previewKey = null
+                if (driveEditor) act.offerLink(null)
+                driveEditor = false
+            }
+            if (!settings) PrimaryTabRow(selectedTabIndex = if (highlights) 1 else 0) {
+                Tab(selected = !highlights, onClick = { openLibrary(false) }, text = { Text("影片庫") })
+                Tab(selected = highlights, onClick = { openLibrary(true) }, text = { Text("比賽精華") })
+            }
             BoxWithConstraints(Modifier.fillMaxSize()) {
                 var origin by remember { mutableStateOf(Offset.Zero) }
                 val density = LocalDensity.current
@@ -129,11 +153,25 @@ internal data class StudioActions(
                     val pickRow: (String) -> Unit = { selected = it; driveEditor = false }
                     val openSettings = { returnAfterLogin = true; settings = true }
                     val pickDrive = { driveEditor = true; act.offerLink("") }
+                    val library: @Composable (Boolean) -> Unit = { companion ->
+                        if (highlights) HighlightLibrary(state, highlightListState, selected, pickRow,
+                            openSettings, { openLibrary(false) }, act.refresh, act.earlierJobs)
+                        else FilmLibrary(state, act, listState, selected, pickRow, pickDrive, openSettings, companion, filter) { filter = it }
+                    }
                     val detail: @Composable (Boolean) -> Unit = { back ->
                         when {
                             driveEditor -> DrivePane(state, act, openSettings) { driveEditor = false; act.offerLink(null) }
+                            highlights && selectedFilm != null -> key(state.workspaceSession?.base, state.workspaceSession?.userId, selectedFilm.key) {
+                                HighlightMatch(selectedFilm, if (back) ({ selected = null }) else null,
+                                    play = { video -> previewName = video.filename; previewKey = selectedFilm.key },
+                                    chosen = chosen, choose = { chosen = it }, share = shareAction)
+                            }
+                            highlights -> Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                                Subtext("從比賽清單選一場，查看精華和單球片段。")
+                            }
                             selectedFilm != null -> FilmDetail(selectedFilm, state, act, openSettings,
-                                { previewKey = selectedFilm.key }, if (back) ({ selected = null }) else null)
+                                { previewName = null; previewKey = selectedFilm.key }, if (back) ({ selected = null }) else null,
+                                openHighlights = { highlights = true })
                             else -> DestinationPane(state, openSettings, act.workspace)
                         }
                     }
@@ -143,26 +181,29 @@ internal data class StudioActions(
                             Box(Modifier.fillMaxWidth().height(hingeStart)) { detail(false) }
                             Spacer(Modifier.height(seam))
                             HorizontalDivider(color=colors.outlineVariant)
-                            FilmLibrary(state, act, listState, selected, pickRow, pickDrive, openSettings, true, filter) { filter = it }
+                            library(true)
                         }
                     } else if (dual) {
                         Row(Modifier.fillMaxSize()) {
                             Box(Modifier.width(leftWidth).fillMaxHeight()) {
-                                FilmLibrary(state, act, listState, selected, pickRow, pickDrive, openSettings, true, filter) { filter = it }
+                                library(true)
                             }
                             Spacer(Modifier.width(seam))
                             VerticalDivider(color=colors.outlineVariant)
                             Surface(Modifier.weight(1f).fillMaxHeight(), color=colors.surfaceContainerLowest) { detail(false) }
                         }
                     } else if (selectedFilm != null || driveEditor) detail(true)
-                    else FilmLibrary(state, act, listState, null, pickRow, pickDrive, openSettings, false, filter) { filter = it }
+                    else library(false)
                     SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(12.dp))
                 }
             }
         }
     }
     val playing = state.films.firstOrNull { it.key == previewKey }
-    if (playing != null) Playback(playing, act.preview) { previewKey = null }
+    val video = playing?.highlights?.firstOrNull { it.filename == previewName }
+    if (playing != null && (previewName == null || video != null)) {
+        Playback(playing, video, act.preview, act.releasePlayback) { previewKey = null }
+    }
 }
 
 @Composable private fun FilmLibrary(state: StudioState, act: StudioActions,

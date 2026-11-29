@@ -1,6 +1,9 @@
 package me.momonong.highlightcraft
 
 import com.google.gson.JsonParser
+import android.app.Application
+import android.content.Intent
+import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -11,7 +14,12 @@ import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk=[28], application=Application::class)
 class BackendJourneyTest {
     @Test fun resumesAcrossRealConnectionLossAndKeepsUploadsAndJobsScopedToTheirOwner() {
         val server = System.getProperty("HIGHLIGHTCRAFT_TEST_SERVER")
@@ -89,6 +97,34 @@ class BackendJourneyTest {
         val preview = File(fixtureFile.parentFile, "verified-reel.mp4")
         resumedApi.downloadPreview(owner, job.id, reel, preview)
         assertTrue(source.readBytes().contentEquals(preview.readBytes()))
+        val points = job.videos.filter { it.kind == HighlightKind.Point }
+        assertEquals(listOf(job.id), resumedApi.jobsPage(owner, limit = 1).jobs.map { it.id })
+        assertTrue(resumedApi.jobsPage(owner, limit = 1, offset = 1).jobs.isEmpty())
+        assertEquals(listOf(1, 2), points.map { it.number })
+        assertEquals(listOf(0.0, 0.5), points.map { it.start })
+        val bytes = points.map { point ->
+            val file = File(fixtureFile.parentFile, point.filename)
+            resumedApi.downloadPreview(owner, job.id, point.filename, file)
+            file.readBytes().also { assertEquals("ftyp", String(it, 4, 4, Charsets.US_ASCII)) }
+        }
+        assertTrue(!bytes.first().contentEquals(bytes.last()))
+        assertTrue(!bytes.first().contentEquals(preview.readBytes()))
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.contentResolver.acquireContentProviderClient("${app.packageName}.highlights")!!.close()
+        val share = prepareHighlightShare(app, job.filename, points) { point, destination ->
+            resumedApi.downloadPreview(owner, job.id, point.filename, destination)
+        }
+        try {
+            @Suppress("DEPRECATION")
+            val send = requireNotNull(share.chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT))
+            assertEquals(Intent.ACTION_SEND_MULTIPLE, send.action)
+            val attachments = requireNotNull(send.clipData)
+            assertEquals(bytes.size, attachments.itemCount)
+            for ((index, expected) in bytes.withIndex()) {
+                val uri = attachments.getItemAt(index).uri
+                assertTrue(app.contentResolver.openInputStream(uri)!!.use { expected.contentEquals(it.readBytes()) })
+            }
+        } finally { share.discard() }
         val otherPreview = File(fixtureFile.parentFile, "foreign-reel.mp4")
         val deniedPreview = assertThrows(CraftApiException::class.java) {
             resumedApi.downloadPreview(other, job.id, reel, otherPreview)

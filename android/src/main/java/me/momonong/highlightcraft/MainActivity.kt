@@ -95,7 +95,17 @@ class MainActivity : ComponentActivity() {
                         val session = state.session
                         val url = if (session?.cloud != null) state.cloudFolderUrl ?: session.cloud.privateWebUrl else session?.base
                         openWorkspace(url)
-                    }, preview = studio::preview,
+                    }, preview = studio::preview, releasePlayback = studio::releasePlayback, earlierJobs = studio::loadEarlierJobs,
+                    shareHighlights = { film, clips, progress ->
+                        val prepared = studio.shareHighlights(film, clips, progress)
+                        try {
+                            startActivity(prepared.chooser)
+                        } catch (failure: Exception) {
+                            prepared.discard()
+                            if (failure is ActivityNotFoundException) error("這支手機無法開啟系統分享選單。")
+                            throw failure
+                        }
+                    },
                 ))
             }
         }
