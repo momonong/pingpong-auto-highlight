@@ -1,0 +1,269 @@
+package me.momonong.highlightcraft
+
+import android.widget.MediaController
+import android.widget.VideoView
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import java.io.File
+import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.awaitCancellation
+
+@Composable private fun Pane(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=22.dp,vertical=20.dp),
+        verticalArrangement=Arrangement.spacedBy(14.dp), content=content)
+}
+
+@Composable private fun BackLink(action: () -> Unit) {
+    TextButton(onClick=action, contentPadding=PaddingValues(end=10.dp), modifier=Modifier.heightIn(min=48.dp)) {
+        Glyph(Mark.Back,size=18.dp); Spacer(Modifier.width(7.dp)); Text("返回影片庫")
+    }
+}
+
+@Composable internal fun DestinationPane(state: StudioState, settings: () -> Unit, workspace: () -> Unit) {
+    Pane {
+        SectionTitle("上傳目的地")
+        if (state.session == null) {
+            Text("pCloud 私人原片庫", style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Medium)
+            Subtext(CLOUD_FOLDER_LABEL)
+            OutlinedButton(onClick=settings, modifier=Modifier.heightIn(min=48.dp)) { Text("登入 pCloud") }
+        } else {
+            Text(state.session.displayName, style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Medium)
+            Subtext(if (state.session.cloud != null) CLOUD_FOLDER_LABEL else state.session.base)
+            HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
+            Subtext(if (state.session.cloud != null) "相簿分享的影片會自動上傳。可從清單查看傳送進度。"
+                else "從清單選擇影片，可在這裡預覽原片、續傳或查看剪輯進度。")
+            TextButton(onClick=workspace) { Text(if (state.session.cloud != null) "開啟 pCloud" else "在瀏覽器開啟工作區") }
+        }
+    }
+}
+
+@Composable internal fun FilmDetail(film: Film, state: StudioState, act: StudioActions,
+    settings: () -> Unit, preview: () -> Unit, back: (() -> Unit)?) {
+    var remove by rememberSaveable(film.key) { mutableStateOf(false) }
+    val c = MaterialTheme.colorScheme
+    key(film.key) { Pane {
+        if (back != null) BackLink(back)
+        SectionTitle(when (film.source) {
+            Source.Draft -> "上傳前確認"; Source.Transfer -> "上傳進度"; Source.Job -> "剪輯詳情"; Source.Drive -> "Drive 匯入"; Source.Cloud -> "雲端原片"
+        })
+        if (film.file != null) {
+            Box(Modifier.fillMaxWidth().aspectRatio(16f/9f), contentAlignment=Alignment.BottomEnd) {
+                FilmFrame(film.file,Modifier.fillMaxSize())
+                FilledTonalButton(onClick=preview,modifier=Modifier.padding(8.dp).heightIn(min=48.dp)) {
+                    Glyph(Mark.Play,size=14.dp); Spacer(Modifier.width(6.dp)); Text("預覽原片")
+                }
+            }
+        }
+        Text(film.title, Modifier.semantics { heading() }, fontSize=22.sp, lineHeight=29.sp,
+            fontWeight=FontWeight.SemiBold)
+        HorizontalDivider(color=c.outlineVariant)
+        Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
+            Text(film.status,Modifier.weight(1f),color=if (film.error) c.error else c.onSurface,
+                fontWeight=FontWeight.Medium)
+            film.fraction?.let { Text("${(it*100).roundToInt()}%", color=c.secondary,
+                style=MaterialTheme.typography.titleLarge.copy(fontFeatureSettings="tnum")) }
+        }
+        film.fraction?.let { Meter(it) }
+        Subtext(film.caption)
+        Subtext(film.context)
+        if (film.source == Source.Draft && state.session != null) Subtext("上傳到 ${state.session.displayName} 的影片庫")
+        if (film.playable && film.source == Source.Job) {
+            Button(onClick=preview,modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) {
+                Glyph(Mark.Play,size=16.dp); Spacer(Modifier.width(8.dp)); Text("播放剪輯")
+            }
+        }
+        val label = when (film.action) {
+            Action.Upload -> if (state.session == null) "登入後上傳" else "上傳這支影片"
+            Action.Pause -> "暫停上傳"
+            Action.Resume -> "繼續上傳"
+            Action.Workspace -> if (state.session?.cloud != null) "在 pCloud 查看" else "開啟網頁工作區"
+            else -> null
+        }
+        if (label != null) {
+            val perform = {
+                when (film.action) {
+                    Action.Upload -> if (state.session == null) settings() else act.submit(film.id)
+                    Action.Pause -> act.transfer(film.id, true)
+                    Action.Resume -> act.transfer(film.id, false)
+                    Action.Workspace -> act.workspace()
+                    else -> Unit
+                }
+            }
+            if (film.playable && film.source == Source.Job) {
+                OutlinedButton(onClick=perform, modifier=Modifier.fillMaxWidth().heightIn(min=48.dp)) { Text(label) }
+            } else Button(onClick=perform, enabled=state.pendingSubmit == null && !state.connecting,
+                modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) { Text(label) }
+        }
+        if (film.source == Source.Draft) TextButton(onClick={ remove = true }, enabled=state.pendingSubmit == null) {
+            Text("移出待上傳清單")
+        }
+        if (film.canDiscard) TextButton(onClick={ remove = true }) { Text("清除手機暫存") }
+    } }
+    if (remove) AlertDialog(onDismissRequest={ remove=false }, title={Text("移出這支影片？")},
+        text={Text(if (film.canDiscard) "移除這筆手機傳送紀錄與暫存副本。相簿原片和主機已收到的內容會保留。"
+            else "只會移除 HighlightCraft 裡的待上傳副本。相簿原片會保留。")},
+        confirmButton={TextButton(onClick={ remove=false; if (film.canDiscard) act.discard(film.id) else act.remove(film.id) }) { Text("移出") }},
+        dismissButton={TextButton(onClick={ remove=false }) { Text("取消") }})
+}
+
+@Composable internal fun SettingsPane(state: StudioState, act: StudioActions, startWorkspace: Boolean, back: () -> Unit) {
+    var address by rememberSaveable(state.address) { mutableStateOf(state.address) }
+    var useWorkspace by rememberSaveable(startWorkspace) { mutableStateOf(startWorkspace) }
+    var username by rememberSaveable(useWorkspace) { mutableStateOf("") }
+    var password by remember(useWorkspace) { mutableStateOf("") }
+    var signingOut by rememberSaveable { mutableStateOf(false) }
+    val session = state.session
+    Box(Modifier.fillMaxSize(), contentAlignment=Alignment.TopCenter) {
+        Column(Modifier.widthIn(max=620.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=22.dp,vertical=14.dp),
+            verticalArrangement=Arrangement.spacedBy(14.dp)) {
+            BackLink(back)
+            Text("設定",Modifier.semantics { heading() },style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.SemiBold)
+            SectionTitle(if (useWorkspace || session != null && session.cloud == null) "工作區帳號" else "pCloud 帳號")
+            if (session == null) {
+                Subtext(if (useWorkspace) "連接既有的 HighlightCraft 剪輯主機。" else "原片會存到 $CLOUD_FOLDER_LABEL。")
+                if (state.cloudChallenge != null && !useWorkspace) {
+                    CloudVerification(state.cloudChallenge, state.connecting, act)
+                } else {
+                    if (useWorkspace) OutlinedTextField(value=address,onValueChange={address=it},label={Text("工作區網址")},
+                        modifier=Modifier.fillMaxWidth(),singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri),
+                        enabled=!state.connecting)
+                    OutlinedTextField(value=username,onValueChange={username=it},label={Text(if (useWorkspace) "帳號" else "電子郵件")},
+                        modifier=Modifier.fillMaxWidth().semantics { contentType=ContentType.Username }, singleLine=true,enabled=!state.connecting,
+                        keyboardOptions=KeyboardOptions(keyboardType=if (useWorkspace) KeyboardType.Text else KeyboardType.Email))
+                    OutlinedTextField(value=password,onValueChange={password=it},label={Text("密碼")},
+                        modifier=Modifier.fillMaxWidth().semantics { contentType=ContentType.Password },singleLine=true,enabled=!state.connecting,
+                        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),visualTransformation=PasswordVisualTransformation())
+                    Button(onClick={
+                        val value=password
+                        password=""
+                        if (useWorkspace) act.connect(address,username,value) else act.connectCloud(username,value.toCharArray())
+                    },
+                        enabled=state.initialized && !state.connecting && (!useWorkspace || address.isNotBlank()) && username.isNotBlank() && password.isNotEmpty(),
+                        modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) { Text(if (state.connecting) "正在登入…" else if (useWorkspace) "登入工作區" else "登入 pCloud") }
+                    TextButton(onClick={ useWorkspace = !useWorkspace }, enabled=!state.connecting) {
+                        Text(if (useWorkspace) "改用 pCloud" else "連接既有剪輯主機")
+                    }
+                }
+                state.error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+            } else {
+                Text(session.displayName, style=MaterialTheme.typography.titleLarge)
+                Subtext(if (session.cloud != null) CLOUD_FOLDER_LABEL else session.base)
+                Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick=back) { Text("回到影片庫") }
+                    TextButton(onClick={signingOut=true},enabled=!state.connecting && state.receiving==null &&
+                        state.pendingSubmit==null && !state.importing) { Text("登出") }
+                }
+            }
+            HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
+            UpdateSection(session?.takeIf { it.cloud == null }?.base)
+            Spacer(Modifier.height(12.dp))
+        }
+    }
+    if (signingOut) AlertDialog(onDismissRequest={signingOut=false}, title={ Text("登出這個帳號？") },
+        text={Text("傳送中的影片會暫停，下次用同一個帳號登入即可繼續。")},
+        confirmButton={ TextButton(onClick={signingOut=false;act.disconnect()}){Text("登出")} },
+        dismissButton={ TextButton(onClick={signingOut=false}){Text("取消")} })
+}
+
+@Composable private fun CloudVerification(challenge: PCloudChallenge, busy: Boolean, act: StudioActions) {
+    var recovery by remember(challenge) { mutableStateOf(false) }
+    var code by remember(challenge, recovery) { mutableStateOf("") }
+    val hint = when {
+        recovery -> "輸入你保存的 pCloud 備用碼。"
+        challenge.type == PCloudTwoFactor.AUTHENTICATOR -> "輸入驗證器產生的 pCloud 驗證碼。"
+        else -> "輸入 pCloud 提供的雙重驗證碼。"
+    }
+    Subtext(hint)
+    OutlinedTextField(value=code,onValueChange={code=it},label={Text(if (recovery) "備用碼" else "驗證碼")},
+        modifier=Modifier.fillMaxWidth(), singleLine=true, enabled=!busy,
+        keyboardOptions=KeyboardOptions(keyboardType=if (recovery) KeyboardType.Ascii else KeyboardType.Number))
+    Button(onClick={val value=code.toCharArray(); code=""; act.verifyCloudCode(value,recovery)},
+        enabled=!busy && code.isNotBlank(), modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) { Text("驗證並登入") }
+    if (challenge.type == PCloudTwoFactor.SMS && !recovery) TextButton(onClick={act.requestCloudCode(PCloudCodeDelivery.SMS)},enabled=!busy) { Text("傳送簡訊驗證碼") }
+    if (challenge.hasDevices && !recovery) TextButton(onClick={act.requestCloudCode(PCloudCodeDelivery.DEVICE)},enabled=!busy) { Text("傳送到已登入的裝置") }
+    TextButton(onClick={recovery=!recovery},enabled=!busy) { Text(if (recovery) "改用驗證碼" else "使用備用碼") }
+    TextButton(onClick=act.cancelCloudLogin,enabled=!busy) { Text("返回帳號登入") }
+}
+
+@Composable internal fun DrivePane(state: StudioState, act: StudioActions, settings: () -> Unit, close: () -> Unit) {
+    var value by rememberSaveable(state.incomingLink) { mutableStateOf(state.incomingLink.orEmpty()) }
+    val valid = sharedDriveUrl(value) == value.trim() && value.isNotBlank()
+    Pane {
+        BackLink(close)
+        Text("匯入 Drive 影片",Modifier.semantics { heading() },style=MaterialTheme.typography.headlineSmall,fontWeight=FontWeight.SemiBold)
+        Subtext("貼上 Google Drive 的單一影片連結。主機需要能透過連結讀取這支影片。")
+        OutlinedTextField(value=value,onValueChange={value=it},minLines=2,
+            label={ Text("影片分享連結") },modifier=Modifier.fillMaxWidth(),
+            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri),enabled=!state.importing,
+            isError=value.isNotBlank() && !valid)
+        if (value.isNotBlank() && !valid) Text("請使用 drive.google.com 的單一檔案連結。",color=MaterialTheme.colorScheme.error)
+        if (state.session?.cloud != null) Subtext("Drive 連結匯入需要剪輯主機。要存入 pCloud，請從相簿分享影片檔案。")
+        Button(onClick={ if (state.session == null) {act.offerLink(value); settings()} else act.importLink(value) },
+            enabled=valid && !state.importing && state.session?.cloud == null, modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) {
+            Text(if (state.importing) "正在送出…" else if (state.session==null) "登入後匯入" else "開始匯入")
+        }
+        if (state.session != null) Subtext("匯入到 ${state.session.displayName} 的影片庫")
+        state.error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
+    }
+}
+
+@Composable internal fun Playback(film: Film, prepare: suspend (Film,(Long,Long?)->Unit)->File, close: ()->Unit) {
+    var file by remember(film.key) { mutableStateOf<File?>(null) }
+    var info by remember(film.key) { mutableStateOf("正在準備影片…") }
+    var player by remember { mutableStateOf<VideoView?>(null) }
+    var position by rememberSaveable(film.key) { mutableIntStateOf(0) }
+    LaunchedEffect(film.key) {
+        var ready: File? = null
+        try {
+            ready = prepare(film) { count, total -> info = "正在下載剪輯  ${byteLabel(count)}" + (total?.let { " / ${byteLabel(it)}" } ?: "") }
+            file = ready
+            awaitCancellation()
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { info = e.message ?: "無法準備影片。" }
+        finally { if (film.source==Source.Job) ready?.delete() }
+    }
+    DisposableEffect(Unit) { onDispose { player?.let { position=it.currentPosition; it.stopPlayback() } } }
+    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        Surface(modifier=Modifier.padding(12.dp).widthIn(max=860.dp), shape=RoundedCornerShape(12.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                verticalArrangement=Arrangement.spacedBy(10.dp)) {
+                Text(film.title,maxLines=2,overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
+                val current = file
+                if (current==null) Subtext(info) else {
+                    AndroidView(factory={ context -> VideoView(context).apply {
+                        val controller=MediaController(context)
+                        setMediaController(controller); controller.setAnchorView(this)
+                        setVideoPath(current.absolutePath)
+                        setOnPreparedListener { seekTo(position); start() }
+                        setOnErrorListener { _,_,_ -> info="此裝置無法解碼這支影片。可從工作區下載成品。"; true }
+                        player=this
+                    } },modifier=Modifier.fillMaxWidth().aspectRatio(16f/9f).background(Color.Black))
+                    if (info.startsWith("此裝置")) Subtext(info)
+                }
+                TextButton(onClick=close,modifier=Modifier.align(Alignment.End)) { Text("關閉播放器") }
+            }
+        }
+    }
+}

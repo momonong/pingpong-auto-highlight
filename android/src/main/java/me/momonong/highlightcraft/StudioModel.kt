@@ -1,0 +1,459 @@
+package me.momonong.highlightcraft
+
+import android.app.Application
+import androidx.core.content.edit
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import java.io.File
+import java.text.DecimalFormat
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+internal enum class Source { Draft, Transfer, Drive, Job, Cloud }
+internal enum class Action { Upload, Pause, Resume, Workspace }
+
+internal data class Film(
+    val key: String,
+    val id: String,
+    val title: String,
+    val source: Source,
+    val status: String,
+    val caption: String,
+    val context: String,
+    val fraction: Float? = null,
+    val file: File? = null,
+    val action: Action? = null,
+    val error: Boolean = false,
+    val playable: Boolean = false,
+    val canDiscard: Boolean = false,
+)
+
+internal data class StudioState(
+    val session: CraftSession? = null,
+    val address: String = "",
+    val initialized: Boolean = false,
+    val films: List<Film> = emptyList(),
+    val receiving: String? = null,
+    val connecting: Boolean = false,
+    val refreshing: Boolean = false,
+    val importing: Boolean = false,
+    val pendingSubmit: String? = null,
+    val error: String? = null,
+    val syncError: String? = null,
+    val message: String? = null,
+    val incomingLink: String? = null,
+    val openSharedDrive: Boolean = false,
+    val suggestedKey: String? = null,
+    val completedJobs: Map<String, String> = emptyMap(),
+    val cloudChallenge: PCloudChallenge? = null,
+    val cloudFolderUrl: String? = null,
+)
+
+internal const val CLOUD_FOLDER_LABEL = "pCloud › HighlightCraft › 原始影片"
+
+internal fun byteLabel(bytes: Long): String {
+    if (bytes < 1024) return "$bytes B"
+    var n = bytes.toDouble()
+    var unit = 0
+    val units = listOf("B", "KiB", "MiB", "GiB", "TiB")
+    while (n >= 1024 && unit < units.lastIndex) { n /= 1024; unit++ }
+    return "${DecimalFormat(if (n >= 100) "0" else "0.#").format(n)} ${units[unit]}"
+}
+
+private fun draftFilm(d: IntakeDraft, workspace: Boolean) = Film("draft/${d.id}", d.id, d.displayName, Source.Draft,
+    "待上傳", byteLabel(d.sizeBytes), if (workspace) "送出後，處理主機會在你的帳號下建立剪輯工作。" else
+        "原片會存入 $CLOUD_FOLDER_LABEL，相簿裡的影片會保留。",
+    file = d.file, action = Action.Upload, playable = true)
+
+private fun transferFilm(t: TransferItem, cloud: Boolean): Film {
+    val (status, info, action) = when (t.status) {
+        TransferStatus.READY -> Triple("等待上傳", "影片已加入佇列，可以開始傳送。", Action.Resume)
+        TransferStatus.RUNNING -> Triple("上傳中", "進度依主機已儲存的資料量計算。需要時可暫停，再從同一位置續傳。", Action.Pause)
+        TransferStatus.PAUSED -> Triple("已暫停", "繼續上傳時會從伺服器確認的位置接續。", Action.Resume)
+        TransferStatus.FAILED -> Triple("上傳待處理", t.error ?: "請確認網路與帳號後再試。", Action.Resume)
+        TransferStatus.CREATE_UNCERTAIN -> Triple("需要核對", t.error ?: "請到工作區確認伺服器是否已建立這筆上傳。", Action.Workspace)
+        TransferStatus.COMPLETED -> if (cloud) Triple("已存到 pCloud",
+            "$CLOUD_FOLDER_LABEL\n${t.storedName ?: t.filename}", Action.Workspace)
+            else Triple("已上傳", "原片已交給處理主機，可以在工作區查看剪輯。", Action.Workspace)
+        TransferStatus.DISCARD_PENDING -> Triple("清理暫存中", "可再次清除手機上這筆傳送的暫存。", null)
+        TransferStatus.DISCARDED -> Triple("已移除", "已移出這支手機的傳送清單。", null)
+    }
+    return Film("transfer/${t.id}", t.id, t.filename, Source.Transfer, status,
+        "${byteLabel(t.offset)} / ${byteLabel(t.size)}", info,
+        if (t.size > 0) (t.offset.toFloat() / t.size).coerceIn(0f, 1f) else null,
+        action = action, error = t.status in listOf(TransferStatus.FAILED, TransferStatus.CREATE_UNCERTAIN),
+        canDiscard = t.status in setOf(TransferStatus.READY, TransferStatus.PAUSED, TransferStatus.FAILED,
+            TransferStatus.CREATE_UNCERTAIN, TransferStatus.DISCARD_PENDING))
+}
+
+private fun jobFilm(j: CraftJob): Film {
+    val status = when (j.status) {
+        "completed" -> "剪輯完成"
+        "failed" -> "剪輯待處理"
+        "queued" -> "等待剪輯"
+        "processing", "running" -> "剪輯中"
+        else -> j.status
+    }
+    return Film("job/${j.id}", j.id, j.filename, Source.Job, status, "HighlightCraft 剪輯",
+        j.error?.takeIf { it.isNotBlank() } ?: when (j.status) {
+            "completed" -> "成品已備妥，可開啟工作區播放或下載。"
+            "queued" -> "原片已送達，正在等候主機處理。"
+            else -> j.stage?.let { "主機回報的階段為 $it。" } ?: "主機正在處理這支影片。"
+        }, j.progress.toFloat().coerceIn(0f, 1f), action = Action.Workspace, error = j.status == "failed",
+        playable = j.previewFilename != null)
+}
+
+private fun driveFilm(d: CraftImport): Film {
+    val status = when (d.status) {
+        "queued" -> "等待匯入"
+        "downloading", "resolving" -> "從 Drive 匯入中"
+        "completed" -> "匯入完成"
+        "failed" -> "匯入待處理"
+        else -> d.status
+    }
+    val size = d.size
+    return Film("drive/${d.id}", d.id, d.filename?.takeIf(String::isNotBlank) ?: "Google Drive 影片",
+        Source.Drive, status, if (size != null && size > 0) "${byteLabel(d.offset)} / ${byteLabel(size)}" else "Google Drive",
+        d.error?.takeIf(String::isNotBlank) ?: "處理主機會直接從 Google Drive 取得原片。",
+        if (size != null && size > 0) (d.offset.toFloat() / size).coerceIn(0f, 1f) else null,
+        action = Action.Workspace, error = d.status == "failed")
+}
+
+internal class StudioModel(private val app: Application, private val cloudApi: PCloudApi) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, PCloudApi())
+    private val sessions = SessionStore(app)
+    private val intake = IntakeRepository(app)
+    private val transfers = TransferStore(app)
+    private val preferences = app.getSharedPreferences("studio", 0)
+    private val state = MutableStateFlow(StudioState(address = preferences.getString("address", "") ?: ""))
+    val screen = state.asStateFlow()
+    private var drafts = emptyList<IntakeDraft>()
+    private var local = emptyList<TransferItem>()
+    private var jobs = emptyList<CraftJob>()
+    private var drive = emptyList<CraftImport>()
+    private var originals = emptyList<PCloudFile>()
+    private var sync: Job? = null
+    private var lastShare: String? = null
+    private val localLock = Mutex()
+    private val intakeLock = Mutex()
+    private fun CraftSession.owner() = "$base\n$userId"
+    fun beginShare(id: String): Boolean {
+        if (lastShare == id) return false
+        lastShare = id
+        return true
+    }
+
+    private val ready = viewModelScope.launch {
+        try {
+            val restored = withContext(Dispatchers.IO) {
+                File(app.cacheDir, "playback").listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000 }?.forEach { it.delete() }
+                sessions.load()
+            }
+            state.update { it.copy(session = restored) }
+            reloadLocal()
+        } catch (e: Exception) { fail(e) }
+        finally { state.update { it.copy(initialized = true) } }
+        refresh()
+    }
+    private val observer = transfers.observe { viewModelScope.launch { reloadSafely() } }
+
+    private fun fail(e: Exception) {
+        if (e is CancellationException) throw e
+        state.update { it.copy(error = e.message?.take(350) ?: "作業未完成，請再試一次。") }
+    }
+    fun clearMessage() { state.update { it.copy(error = null, message = null) } }
+    fun clearSuggestion() { state.update { it.copy(suggestedKey = null) } }
+    fun offerLink(link: String?) { state.update { it.copy(incomingLink = link) } }
+    fun receiveLink(link: String) { state.update { it.copy(incomingLink=link, openSharedDrive=true) } }
+    fun openedSharedDrive() { state.update { it.copy(openSharedDrive=false) } }
+    fun notifyError(message: String) { state.update { it.copy(error = message) } }
+    private fun composeFilms() {
+        val session = state.value.session
+        val cloud = session?.cloud != null
+        val knownJobs = jobs.mapTo(mutableSetOf()) { it.id }
+        val transfersForDisplay = local.filterNot { it.status == TransferStatus.COMPLETED && it.jobId in knownJobs }
+        val localFileIds = local.mapNotNullTo(mutableSetOf()) { it.cloudFileId }
+        val remoteFilms = originals.filterNot { it.fileId in localFileIds }.map { file ->
+            Film("cloud/${file.fileId}", file.fileId.toString(), file.name, Source.Cloud, "已存到 pCloud",
+                byteLabel(file.size), CLOUD_FOLDER_LABEL, action = Action.Workspace)
+        }
+        val films = drafts.map { draftFilm(it, session != null && !cloud) } +
+            transfersForDisplay.map { transferFilm(it, cloud) } + remoteFilms + drive.map(::driveFilm) + jobs.map(::jobFilm)
+        val replacements = local.mapNotNull { t ->
+            if (t.status == TransferStatus.COMPLETED && t.jobId in knownJobs) "transfer/${t.id}" to "job/${t.jobId}" else null
+        }.toMap()
+        state.update { it.copy(films = films, completedJobs = replacements,
+            cloudFolderUrl = originals.firstOrNull()?.privateFolderUrl ?: local.firstNotNullOfOrNull { item -> item.cloudFolderUrl }) }
+    }
+
+    private suspend fun reloadLocal() = localLock.withLock {
+        val session = state.value.session
+        val (restored, items) = withContext(Dispatchers.IO) {
+            val owner = session?.owner()
+            if (session != null) transfers.recoverLocalDiscards(session)
+            if (owner != null) intake.claimUnassigned(owner)
+            val restored = intake.restore(owner) {
+                session?.let(transfers::list).orEmpty().mapTo(mutableSetOf()) { it.id }
+            }
+            val items = session?.let(transfers::list).orEmpty()
+            items.filter { it.status == TransferStatus.COMPLETED }.forEach { intake.releaseHandedOff(it.id) }
+            restored to items
+        }
+        if (state.value.session == session) {
+            drafts = restored
+            local = items
+            composeFilms()
+        }
+    }
+    private suspend fun reloadSafely() { try { reloadLocal() } catch (e: Exception) { fail(e) } }
+
+    fun connectCloud(email: String, password: CharArray) {
+        cloudAction(wipe = { password.fill('\u0000') }) {
+            when (val result = cloudApi.login(email.trim(), password)) {
+                is PCloudLogin.SignedIn -> result.account
+                is PCloudLogin.TwoFactor -> {
+                    state.update { it.copy(cloudChallenge = result.challenge) }
+                    null
+                }
+            }
+        }
+    }
+
+    fun verifyCloudCode(code: CharArray, recovery: Boolean) {
+        val challenge = state.value.cloudChallenge
+        if (challenge == null) { code.fill('\u0000'); return }
+        cloudAction(wipe = { code.fill('\u0000') }) { cloudApi.verifyCode(challenge, code, recovery) }
+    }
+
+    fun requestCloudCode(delivery: PCloudCodeDelivery) {
+        val challenge = state.value.cloudChallenge ?: return
+        cloudAction {
+            cloudApi.requestCode(challenge, delivery)
+            state.update { it.copy(message = "pCloud 已受理傳送驗證碼。") }
+            null
+        }
+    }
+
+    fun cancelCloudLogin() {
+        if (!state.value.connecting) state.update { it.copy(cloudChallenge = null, error = null) }
+    }
+
+    private fun cloudAction(wipe: () -> Unit = {}, action: () -> PCloudAccount?) {
+        if (state.value.connecting || state.value.session != null) { wipe(); return }
+        state.update { it.copy(connecting = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val account = withContext(Dispatchers.IO) { action() }
+                if (account != null) {
+                    val session = CraftSession.fromCloud(account)
+                    withContext(Dispatchers.IO) { sessions.save(session) }
+                    state.update { it.copy(session = session, cloudChallenge = null, syncError = null) }
+                    reloadLocal()
+                    refresh()
+                }
+            } catch (e: Exception) { fail(e) }
+            finally { wipe(); state.update { it.copy(connecting = false) } }
+        }
+    }
+
+    fun connect(address: String, username: String, password: String) {
+        if (state.value.connecting || state.value.session != null) return
+        state.update { it.copy(connecting = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val signed = withContext(Dispatchers.IO) {
+                    CraftApi(address.trim()).login(username.trim(), password).also { sessions.save(it) }
+                }
+                preferences.edit { putString("address", signed.base) }
+                state.update { it.copy(session = signed, address = signed.base, syncError = null, message = "已登入 ${signed.displayName}") }
+                reloadLocal()
+                refresh()
+            } catch (e: Exception) { fail(e) }
+            finally { state.update { it.copy(connecting = false) } }
+        }
+    }
+    fun disconnect() {
+        val old = state.value.session ?: return
+        if (state.value.connecting || state.value.pendingSubmit != null || state.value.receiving != null || state.value.importing) return
+        state.update { it.copy(connecting = true) }
+        sync?.cancel()
+        viewModelScope.launch {
+            try {
+                TransferService.pauseAll(app)
+                withContext(Dispatchers.IO) { sessions.clear() }
+                jobs = emptyList(); drive = emptyList(); drafts = emptyList(); local = emptyList(); originals = emptyList()
+                state.update { it.copy(session = null, films = emptyList(), completedJobs=emptyMap(), cloudFolderUrl = null,
+                    cloudChallenge = null, error = null, syncError = null, refreshing = false) }
+                reloadLocal()
+                try { withContext(Dispatchers.IO) {
+                    if (old.cloud != null) cloudApi.logout(old.cloud) else CraftApi(old.base).logout(old)
+                } }
+                catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    state.update { it.copy(message = "已從手機登出，主機端的工作階段撤銷未獲確認。") }
+                }
+            } catch (e: Exception) { fail(e) }
+            finally { state.update { it.copy(connecting = false) } }
+        }
+    }
+
+    fun refresh() {
+        val session = state.value.session ?: return
+        if (sync?.isActive == true) return
+        sync = viewModelScope.launch {
+            state.update { it.copy(refreshing = true) }
+            try {
+                if (session.cloud != null) {
+                    val files = withContext(Dispatchers.IO) { cloudApi.listOriginals(session.cloud) }
+                    if (state.value.session != session) return@launch
+                    originals = files
+                } else {
+                    val (updatedJobs, imports) = withContext(Dispatchers.IO) {
+                        val api = CraftApi(session.base)
+                        api.recentJobs(session) to api.driveImports(session)
+                    }
+                    if (state.value.session != session) return@launch
+                    jobs = updatedJobs; drive = imports
+                }
+                composeFilms()
+                state.update { it.copy(syncError = null) }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (state.value.session == session) {
+                    if ((e is CraftApiException && e.statusCode == 401) || (e is PCloudException && e.isSessionExpired)) {
+                        TransferService.pauseAll(app)
+                        withContext(Dispatchers.IO) { sessions.clearIfCurrent(session) }
+                        jobs=emptyList(); drive=emptyList(); drafts=emptyList(); local=emptyList(); originals=emptyList()
+                        state.update { it.copy(session=null, films=emptyList(), completedJobs=emptyMap(), refreshing=false,
+                            syncError=null, cloudFolderUrl=null, error="登入已過期。請用同一個帳號登入以繼續上傳。") }
+                        reloadSafely()
+                    } else state.update { it.copy(syncError = e.message ?: "暫時無法更新影片清單。") }
+                }
+            } finally {
+                if (state.value.session == session) state.update { it.copy(refreshing = false) }
+            }
+        }
+    }
+
+    fun receive(sources: List<IntakeSource>, fromShare: Boolean = false) {
+        if (sources.isEmpty()) return
+        viewModelScope.launch {
+            ready.join()
+            intakeLock.withLock {
+                val shareSession = state.value.session
+                val owner = shareSession?.owner()
+                try {
+                    for ((index, source) in sources.withIndex()) {
+                        val label = "正在準備第 ${index + 1} / ${sources.size} 支影片"
+                        state.update { it.copy(receiving = label) }
+                        val d = try {
+                            intake.add(source.uri, source.id, owner) { bytes, total ->
+                                state.update { it.copy(receiving = if (total != null && total > 0) "$label · ${byteLabel(bytes)} / ${byteLabel(total)}" else "$label · ${byteLabel(bytes)}") }
+                            }
+                        } catch (e: IntakeException) {
+                            if (e.reason !in setOf(IntakeFailure.ALREADY_HANDED_OFF, IntakeFailure.DISCARDED, IntakeFailure.NOT_OWNER)) fail(e)
+                            continue
+                        }
+                        reloadLocal()
+                        val autoSend = fromShare && shareSession?.cloud != null && state.value.session === shareSession
+                        val key = if (autoSend && handoffAndStart(d.id, shareSession)) "transfer/${d.id}" else "draft/${d.id}"
+                        if (index == 0) state.update { it.copy(suggestedKey = key) }
+                    }
+                } catch (e: Exception) { fail(e) }
+                finally {
+                    state.update { it.copy(receiving = null) }
+                    reloadSafely()
+                }
+            }
+        }
+    }
+
+    fun submit(id: String) {
+        val session = state.value.session ?: return
+        if (state.value.pendingSubmit != null || state.value.connecting || drafts.none { it.id == id }) return
+        state.update { it.copy(pendingSubmit = id, error = null) }
+        viewModelScope.launch {
+            try {
+                if (handoffAndStart(id, session)) state.update { it.copy(suggestedKey = "transfer/$id") }
+            } catch (e: Exception) { fail(e) }
+            finally { state.update { it.copy(pendingSubmit = null) }; reloadSafely() }
+        }
+    }
+    private suspend fun handoffAndStart(id: String, session: CraftSession): Boolean {
+        val handed = intake.handoff(id, session.owner()) { draft ->
+            withContext(Dispatchers.IO) {
+                transfers.enqueue(session, draft.file, draft.displayName, draft.mimeType, draft.id)
+            }
+        }
+        if (handed) TransferService.start(app, id)
+        return handed
+    }
+    fun removeDraft(id: String) {
+        if (state.value.pendingSubmit != null || drafts.none { it.id == id }) return
+        val owner = state.value.session?.owner()
+        viewModelScope.launch { try { intake.delete(id, owner); reloadLocal() } catch (e: Exception) { fail(e) } }
+    }
+    fun transfer(id: String, pause: Boolean) {
+        try { if (pause) TransferService.pause(app, id) else TransferService.start(app, id) }
+        catch (e: Exception) { fail(e) }
+    }
+    fun discard(id: String) {
+        val session = state.value.session ?: return
+        viewModelScope.launch {
+            try {
+                val done = withContext(Dispatchers.IO) { transfers.discardLocal(session,id) }
+                if (!done) notifyError("請先暫停這筆上傳，再清除手機暫存。")
+                reloadLocal()
+            } catch (e: Exception) { fail(e) }
+        }
+    }
+    fun importLink(value: String) {
+        val session = state.value.session ?: return
+        if (session.cloud != null) { notifyError("Drive 連結匯入需要連上剪輯主機。"); return }
+        if (state.value.importing) return
+        state.update { it.copy(importing = true, error = null) }
+        viewModelScope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { CraftApi(session.base).importDrive(session, value.trim()) }
+                if (state.value.session == session) {
+                    drive = listOf(result) + drive.filterNot { it.id == result.id }
+                    composeFilms()
+                    state.update { it.copy(incomingLink = null, suggestedKey = "drive/${result.id}", message = "已送出 Drive 匯入") }
+                    refresh()
+                }
+            } catch (e: Exception) { fail(e) }
+            finally { state.update { it.copy(importing = false) } }
+        }
+    }
+    suspend fun preview(film: Film, progress: (Long, Long?) -> Unit): File {
+        if (film.source == Source.Draft) return requireNotNull(drafts.firstOrNull { it.id == film.id }?.file)
+        val session = requireNotNull(state.value.session) { "請先登入。" }
+        val name = requireNotNull(jobs.firstOrNull { it.id == film.id }?.previewFilename) { "這支影片還沒有可播放的成品。" }
+        var target: File? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                val dir = File(app.cacheDir, "playback").also { check(it.isDirectory || it.mkdirs()) }
+                val file = File.createTempFile("clip-", ".mp4", dir)
+                target = file
+                val scope = currentCoroutineContext()
+                CraftApi(session.base).downloadPreview(session, film.id, name, file) { bytes, total ->
+                    scope.ensureActive()
+                    check(state.value.session == session) { "已切換帳號。" }
+                    progress(bytes, total)
+                }
+                file
+            }
+        } catch (e: Exception) { target?.delete(); throw e }
+    }
+    override fun onCleared() { observer.close() }
+}
