@@ -592,13 +592,14 @@ def _finish(record, item, *, label_decoder=None):
     return dict(record, status="completed", label=label)
 
 
-def _totals(records, budget_stop=False, *, batch=BATCH, cap=CAP):
+def _totals(records, budget_stop=False, *, batch=BATCH, cap=CAP, models=None):
     new = [r for r in records if r["origin"] == "new"]
     reused = [r for r in records if r["origin"] == "reused"]
+    model_names = STAGES if models is None else models
 
     def model_usage(group, usage_key, cost_key):
         out = {}
-        for model in STAGES:
+        for model in model_names:
             selected = [r for r in group if r["model"] == model and cost_key in r]
             out[model] = {
                 "calls": len(selected),
@@ -654,13 +655,13 @@ def _load_records(connection):
     return records
 
 
-def usage_summary(work: Path, *, batch=BATCH, cap=CAP) -> dict:
+def usage_summary(work: Path, *, batch=BATCH, cap=CAP, models=None) -> dict:
     """Read only the V3 ledger, including unresolved billing holds."""
     work = Path(work)
     path = work / JOURNAL
     marker = work / BINDING
     if not marker.exists():
-        return _totals([], batch=batch, cap=cap)
+        return _totals([], batch=batch, cap=cap, models=models)
     if not path.exists():
         raise RuntimeError("V3 billing ledger is missing")
     expected = read(marker)
@@ -678,7 +679,7 @@ def usage_summary(work: Path, *, batch=BATCH, cap=CAP) -> dict:
         budget_stop = connection.execute("SELECT 1 FROM state WHERE key = 'budget_stop'").fetchone()
     if any(record["batch"] != batch for record in records):
         raise RuntimeError("Invalid V3 billing ledger identity")
-    return _totals(records, bool(budget_stop), batch=batch, cap=cap)
+    return _totals(records, bool(budget_stop), batch=batch, cap=cap, models=models)
 
 
 class _Ledger:

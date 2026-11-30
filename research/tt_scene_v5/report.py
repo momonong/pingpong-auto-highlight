@@ -26,7 +26,9 @@ def audit_usage(root: Path, work: Path) -> dict:
     api = work / "openai"
     locked = read(work / "review_plan.json")
     items = {x["chunk_id"]: x for x in locked["items"]}
-    usage = reviews.usage_summary(api, batch=review.BATCH, cap=review.CAP)
+    usage = reviews.usage_summary(
+        api, batch=review.BATCH, cap=review.CAP, models=(review.SOL, review.ASTRA)
+    )
     database = api / reviews.JOURNAL
     with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as con:
         receipts = reviews._load_records(con)
@@ -55,11 +57,15 @@ def audit_usage(root: Path, work: Path) -> dict:
             total_frames += 1
     if len(exact) != len(rows) or usage["peak_reserved_usd"] > 75 or usage["spend_upper_usd"] > 75:
         raise ValueError("The API audit cannot establish the requested hard budget")
+    by_model = Counter(r["model_tier"] for r in rows)
+    counts = {name: group["calls"] for name, group in usage["by_model"].items() if group["calls"]}
+    if counts != by_model:
+        raise ValueError("The API usage report does not reconcile per model")
     return usage | {
         "verified_observations": len(rows),
         "verified_images": total_frames,
         "by_target": dict(Counter(r["selection_reason"] for r in rows)),
-        "completed_models": dict(Counter(r["model_tier"] for r in rows)),
+        "completed_models": dict(by_model),
         "confirmed_scenes": dict(Counter(r["scene_type"] for r in rows)),
         "dataset_sha256": digest(root / corpus.DATASET),
     }
