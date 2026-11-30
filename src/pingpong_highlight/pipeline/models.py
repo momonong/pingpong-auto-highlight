@@ -95,13 +95,17 @@ class PointCandidate:
     reason: str
     selection: str = "candidate"
     rank: int | None = None
+    scene_type: str | None = None
+    scene_admitted: bool | None = None
+    scene_match_probability: float | None = None
+    scene_cadence_filtered: bool | None = None
 
     @property
     def duration(self) -> float:
         return self.end - self.start
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "rally_start": round(self.start, 3),
             "rally_end": round(self.end, 3),
             "rally_duration": round(self.duration, 3),
@@ -112,6 +116,14 @@ class PointCandidate:
             "selection": self.selection,
             "rank": self.rank,
         }
+        if self.scene_type is not None:
+            result["scene"] = {
+                "type": self.scene_type,
+                "admitted": self.scene_admitted,
+                "match_probability": self.scene_match_probability,
+                "cadence_filtered": self.scene_cadence_filtered,
+            }
+        return result
 
 
 @dataclass(slots=True)

@@ -85,13 +85,33 @@ def _original_index(path: Path, sha256: str, work: Path) -> dict:
 
 
 def _select_frames(
-    times: np.ndarray, n: int, point: float | None, gap: dict | None
+    times: np.ndarray,
+    n: int,
+    point: float | None,
+    gap: dict | None,
+    dense: dict | None = None,
+    sample_times: list[float] | None = None,
 ) -> tuple[list[int], int | None]:
     count = len(times)
     if not count:
         return [], None
     desired = min(n, count)
-    targets = np.linspace(times[0], times[-1], desired)
+    if sample_times is not None:
+        targets = np.asarray(sample_times, dtype=float)
+        if (
+            len(targets) != desired
+            or not np.isfinite(targets).all()
+            or np.any(np.diff(targets) <= 0)
+            or not times[0] - 0.05 <= targets[0] <= targets[-1] <= times[-1] + 0.05
+        ):
+            raise ValueError("Invalid explicit original frame targets")
+    elif dense is None or desired < 4:
+        targets = np.linspace(times[0], times[-1], desired)
+    else:
+        start, end = dense["start"], dense["end"]
+        if not times[0] - 0.05 < start < end < times[-1] + 0.05:
+            raise ValueError("The dense review interval is outside the original window")
+        targets = np.r_[times[0], np.linspace(start, end, desired - 2), times[-1]]
     offsets = []
     for i, target in enumerate(targets):
         left = offsets[-1] + 1 if offsets else 0
@@ -116,9 +136,16 @@ def _select_frames(
 
 
 def _extract(
-    source: Path, seek: float, end: float, pts: list[int], time_base: str, destination: Path
+    source: Path,
+    seek: float,
+    end: float,
+    pts: list[int],
+    time_base: str,
+    destination: Path,
+    pixels: int = 512,
 ) -> list[Path]:
     expr = "+".join(f"eq(pts,{value})" for value in pts)
+    scale = SCALE.replace("512", str(pixels))
     command = [
         "ffmpeg",
         "-nostdin",
@@ -144,7 +171,9 @@ def _extract(
         "-filter_threads",
         "1",
         "-vf",
-        f"select='{expr}',showinfo,{SCALE}",
+        # Record original PTS in showinfo. Give JPEGs an independent sequence
+        # clock so the encoder cannot collapse adjacent source timestamps.
+        f"select='{expr}',showinfo,{scale},settb=1/25,setpts=N",
         "-fps_mode",
         "passthrough",
         "-frames:v",
@@ -171,7 +200,7 @@ def _extract(
     paths = [destination / f"{i:02d}.jpg" for i in range(1, len(actual) + 1)]
     for path in paths:
         frame = cv2.imread(str(path))
-        if frame is None or frame.shape[:2] != (512, 512):
+        if frame is None or frame.shape[:2] != (pixels, pixels):
             raise RuntimeError(f"JPEG evidence missing or invalid at {path}")
     return paths
 
@@ -180,6 +209,9 @@ def prepare_frames(item: dict, n: int, work: Path) -> tuple[dict, list[Path]]:
     """Return verified original-frame evidence, with a shortfall when fewer frames exist."""
     if not isinstance(n, int) or not 1 <= n <= 99:
         raise ValueError("Expected a positive frame count from 1 through 99")
+    pixels = item.get("review_pixels", 512)
+    if type(pixels) is not int or pixels not in {512, 768, 1024}:
+        raise ValueError("Invalid evidence image resolution")
     work = Path(work)
     path = Path(item["video_path"])
     source = path.stat()
@@ -213,7 +245,9 @@ def prepare_frames(item: dict, n: int, work: Path) -> tuple[dict, list[Path]]:
     lo, hi = np.searchsorted(all_pts, [first, after])
     pts = all_pts[lo:hi]
     times = pts * float(time_base) - float(origin)
-    offsets, point_index = _select_frames(times, n, point, gap)
+    dense = item.get("dense_review_seconds")
+    sample_times = item.get("review_sample_times")
+    offsets, point_index = _select_frames(times, n, point, gap, dense, sample_times)
     selected_pts = [int(pts[i]) for i in offsets]
     proof = {
         "chunk_id": chunk_id,
@@ -233,6 +267,12 @@ def prepare_frames(item: dict, n: int, work: Path) -> tuple[dict, list[Path]]:
         "decoder": "FFmpeg software decode of original video",
         "is_complete": len(offsets) == n,
     }
+    if dense is not None:
+        proof["dense_review_seconds"] = dense
+    if sample_times is not None:
+        proof["review_sample_times"] = sample_times
+    if pixels != 512:
+        proof["review_pixels"] = pixels
     if point is not None:
         proof["point_sec"] = point
         proof["point_frame_index"] = int(lo) + point_index if point_index is not None else None
@@ -261,7 +301,9 @@ def prepare_frames(item: dict, n: int, work: Path) -> tuple[dict, list[Path]]:
     if selected_pts:
         with TemporaryDirectory(dir=folder) as directory:
             seek = max(0, min(start, proof["frame_source_sec"][0]) - 0.001)
-            results = _extract(path, seek, end, selected_pts, index["time_base"], Path(directory))
+            results = _extract(
+                path, seek, end, selected_pts, index["time_base"], Path(directory), pixels
+            )
             for result, file in zip(results, files, strict=True):
                 result.replace(file)
     proof["sha256"] = [digest(file) for file in files]

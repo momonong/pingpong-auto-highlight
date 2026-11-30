@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from pingpong_highlight.config import Settings
+from pingpong_highlight.pipeline import scene_ranker, scene_runtime
 from pingpong_highlight.pipeline.audio import analyze_audio
 from pingpong_highlight.pipeline.detect import DetectionConfig, detect_points
 from pingpong_highlight.pipeline.media import (
@@ -55,6 +57,28 @@ class HighlightProcessor:
         )
 
         report(0.75, "detecting-points")
+        warnings: list[str] = []
+        scene_weights = self.settings.data_dir / scene_runtime.MODEL_RELATIVE_PATH
+        scene_used = False
+
+        def scene_candidates(candidates):
+            nonlocal scene_used
+            try:
+                model = scene_ranker.load(scene_weights)
+                revised = scene_runtime.apply(source, media, candidates, model)
+            except (
+                MediaError,
+                ValueError,
+                KeyError,
+                ImportError,
+                OSError,
+                subprocess.SubprocessError,
+            ) as exc:
+                warnings.append(f"V5 場景辨識未啟用。{exc}")
+                return candidates
+            scene_used = True
+            return revised
+
         detection = detect_points(
             media.duration,
             audio,
@@ -66,11 +90,10 @@ class HighlightProcessor:
                 pre_roll=self.settings.clip_pre_roll_seconds,
                 post_roll=self.settings.clip_post_roll_seconds,
             ),
+            rank_candidates=scene_candidates if scene_weights.is_file() else None,
         )
         points = detection.points
-        counted_decisions = Counter(
-            candidate.selection for candidate in detection.candidates
-        )
+        counted_decisions = Counter(candidate.selection for candidate in detection.candidates)
         selection_counts = {
             decision: counted_decisions[decision]
             for decision in (
@@ -80,10 +103,11 @@ class HighlightProcessor:
                 "point-cap",
             )
         }
+        if scene_used:
+            selection_counts["scene-filtered"] = counted_decisions["scene-filtered"]
 
         files: list[dict[str, str]] = []
         clip_paths: list[Path] = []
-        warnings: list[str] = []
         for index, point in enumerate(points, start=1):
             report(
                 0.78 + 0.16 * ((index - 1) / max(1, len(points))),
@@ -110,7 +134,7 @@ class HighlightProcessor:
                 reel_duration = reel_media.duration
 
         result: dict[str, Any] = {
-            "algorithm_version": "point-reel-v5",
+            "algorithm_version": "point-reel-v5-scene-cascade" if scene_used else "point-reel-v5",
             "source_name": source_name,
             "media": media.to_dict() | {"path": source_name},
             "summary": {
@@ -119,6 +143,7 @@ class HighlightProcessor:
                 "eligible_candidate_count": (
                     len(detection.candidates)
                     - selection_counts["below-score-threshold"]
+                    - counted_decisions["scene-filtered"]
                 ),
                 "impact_count": len(audio.events),
                 "motion_sample_count": int(motion.scores.size),
@@ -128,7 +153,9 @@ class HighlightProcessor:
                 ),
             },
             "selection": {
-                "policy": "relative-score-threshold",
+                "policy": "v5-match-then-relative-score"
+                if scene_used
+                else "relative-score-threshold",
                 "minimum_point_score_ratio": self.settings.minimum_point_score_ratio,
                 "effective_score_threshold": detection.effective_score_threshold,
                 "maximum_reel_seconds": self.settings.reel_target_seconds,

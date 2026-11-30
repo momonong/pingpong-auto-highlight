@@ -122,7 +122,7 @@ def _thresholds(items):
 
 
 def _build(item, model, work):
-    count = FRAME_COUNTS[model]
+    count = item.get("review_frame_count", FRAME_COUNTS[model])
     evidence, paths = prepare_frames(item, count, work)
     start, end = (item["timestamps"][key] for key in ("start", "end"))
     times = list(evidence["frame_source_sec"])

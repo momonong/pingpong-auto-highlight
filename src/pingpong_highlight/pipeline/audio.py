@@ -42,13 +42,18 @@ def analyze_audio(
     *,
     sample_rate: int = 16_000,
     progress: ProgressCallback | None = None,
+    audio_filter: str | None = None,
 ) -> AudioFeatures:
     if not media.has_audio:
         if progress:
             progress(1.0)
         return AudioFeatures.empty()
 
-    process = open_audio_decoder(path, sample_rate)
+    process = (
+        open_audio_decoder(path, sample_rate, audio_filter=audio_filter)
+        if audio_filter
+        else open_audio_decoder(path, sample_rate)
+    )
     if process.stdout is None:
         raise RuntimeError("FFmpeg audio pipe was not created")
 
