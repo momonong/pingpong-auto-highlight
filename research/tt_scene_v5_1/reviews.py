@@ -24,10 +24,12 @@ AUGMENT = "tt_scene_distill_v5_1_augmented"
 GOLDEN = "tt_golden_eval_100"
 DRILL_SUPPORT = "tt_scene_distill_v5_1_drill_support"
 GOLDEN_SUPPLEMENT = "tt_golden_timeline_supplement"
+GOLDEN_CONTEXT = "tt_golden_context_review"
 AUGMENT_DATA = Path(f"dataset/{AUGMENT}.jsonl")
 AUGMENT_INITIAL = WORK / "augmentation_first_30.jsonl"
 DRILL_DATA = WORK / "drill_support_observations.jsonl"
 GOLDEN_SUPPLEMENT_DATA = WORK / "golden_supplement_observations.jsonl"
+GOLDEN_CONTEXT_DATA = WORK / GOLDEN_CONTEXT / "observations.jsonl"
 EMBEDDING_RECEIPT = Path("data/embeddings/receipt.json")
 EMBEDDING_BASE = EMBEDDING_RECEIPT.with_name("base_receipt.json")
 VERSION = "v5_1_observable_scene_and_ball_path_1"
@@ -256,7 +258,11 @@ def finalize_augmentation(root):
 def stage_cap(root, batch):
     if batch in (AUGMENT, GOLDEN):
         return {AUGMENT: AUGMENT_CAP, GOLDEN: GOLDEN_CAP}[batch]
-    previous = {DRILL_SUPPORT: AUGMENT, GOLDEN_SUPPLEMENT: GOLDEN}[batch]
+    previous = {
+        DRILL_SUPPORT: AUGMENT,
+        GOLDEN_SUPPLEMENT: GOLDEN,
+        GOLDEN_CONTEXT: GOLDEN_SUPPLEMENT,
+    }[batch]
     stage = root / WORK / previous
     cap = stage_cap(root, previous)
     proof = read(stage / "stage_result.json")["usage"]
@@ -274,11 +280,23 @@ def stage_cap(root, batch):
     return cap - used
 
 
-def run(root, locked, target, workers, *, draw=None, request_builder=request):
+def run(
+    root,
+    locked,
+    target,
+    workers,
+    *,
+    draw=None,
+    request_builder=request,
+    label_decoder=decode,
+    row_builder=row,
+):
     batch, cap = locked["batch"], locked["cap_nusd"]
     work = root / WORK / batch
-    if (batch == AUGMENT and (root / AUGMENT_INITIAL).exists()) or (
-        batch == GOLDEN and (root / EMBEDDING_RECEIPT).exists()
+    if (
+        (batch == AUGMENT and (root / AUGMENT_INITIAL).exists())
+        or (batch == GOLDEN and (root / EMBEDDING_RECEIPT).exists())
+        or (batch == GOLDEN_SUPPLEMENT and (root / WORK / f"{GOLDEN_CONTEXT}_plan.json").exists())
     ):
         raise ValueError("The initial review campaign has been sealed for combined export")
     if (
@@ -320,8 +338,8 @@ def run(root, locked, target, workers, *, draw=None, request_builder=request):
         binding,
         credential_loader=api_key,
         credential_ref=KEY_REF,
-        label_decoder=decode,
-        row_builder=row,
+        label_decoder=label_decoder,
+        row_builder=row_builder,
     )
 
     def dispatch(job):

@@ -114,10 +114,12 @@ def corpus(root):
 
     inputs = sorted((root / "dataset").glob("tt_*.jsonl"))
     inputs.extend((root / golden.DATA, root / golden.RAW, root / reviews.GOLDEN_SUPPLEMENT_DATA))
-    for path in inputs:
-        if not path.is_file():
-            continue
-        for row in jsonl(path):
+    rows_per_input = ((path, jsonl(path)) for path in inputs if path.is_file())
+    for path, rows in (
+        *rows_per_input,
+        (root / reviews.GOLDEN_CONTEXT_DATA, golden.context_rows(root)),
+    ):
+        for row in rows:
             add(
                 _annotation(row),
                 {
@@ -312,6 +314,11 @@ def _receipt(connection, destination, entries, cap):
 
 
 def build(root):
+    context_receipt = root / reviews.WORK / reviews.GOLDEN_CONTEXT / "stage_result.json"
+    if context_receipt.is_file():
+        provider_stop = read(context_receipt)["provider_stop"]
+        if provider_stop in reviews.meter.CREDIT_EXHAUSTION:
+            raise RuntimeError(f"Embedding dispatch stopped by OpenAI: {provider_stop}")
     gold = read(root / reviews.WORK / reviews.GOLDEN / "stage_result.json")["usage"]
     consumed = reviews.nanodollars(gold["spend_upper_usd"])
     supplement = root / reviews.WORK / f"{reviews.GOLDEN_SUPPLEMENT}_plan.json"
@@ -336,6 +343,17 @@ def build(root):
         consumed += supplement_cap
     cap = max(0, reviews.GOLDEN_CAP - consumed)
     with closing(sqlite3.connect(destination)) as connection:
+        if prior_index is not None:
+            for key, text, packed in connection.execute("SELECT id, text, sources FROM vectors"):
+                if key not in entries:
+                    sources = json.loads(packed)
+                    # Keep source-addressed vectors of earlier design document revisions.
+                    if (
+                        sources
+                        and all(item.get("kind") == "design_document" for item in sources)
+                        and key == hashlib.sha256(text.encode()).hexdigest()
+                    ):
+                        entries[key] = {"text": text, "sources": sources}
         _index(connection, entries, cap, original_hash=original_hash, baseline=prior_index)
         _run(connection, entries, cap)
         receipt = _receipt(connection, destination, entries, cap)

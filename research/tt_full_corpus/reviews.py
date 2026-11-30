@@ -38,6 +38,7 @@ EXPANSION = "priority_expansion.json"
 LEGACY_DATASET = "tt_clustering_distill_v1.jsonl"
 BLIND_POINT_MAX_DISTANCE = 0.10
 PRICE_SOURCE = "https://developers.openai.com/api/docs/pricing"
+CREDIT_EXHAUSTION = frozenset({"insufficient_quota", "credit_balance_exhausted"})
 
 EVIDENCE_PROMPT = (
     "brief_reason 請以一句繁體中文寫出評分或判定的直接可見理由。"
@@ -780,6 +781,8 @@ class _Ledger:
                     self.put(record)
                 if record["status"] == "completed":
                     self.append(record)
+                if record.get("error_code") in CREDIT_EXHAUSTION:
+                    self.provider_stop = record["error_code"]
             with self.condition:
                 if self.committed >= self.cap or any(
                     r.get("meter_fault") for r in self.records.values()
@@ -958,9 +961,9 @@ class _Ledger:
                     self.note_budget_stop()
                 if finished["status"] == "completed":
                     self.append(finished)
-                if finished.get("http_status") in (401, 402, 403) or (
-                    finished.get("error_code") == "insufficient_quota"
-                ):
+                if finished.get("error_code") in CREDIT_EXHAUSTION:
+                    self.provider_stop = finished["error_code"]
+                elif finished.get("http_status") in (401, 402, 403):
                     self.provider_stop = f"provider_http_{finished['http_status']}"
                 return finished
             finally:

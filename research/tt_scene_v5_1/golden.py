@@ -208,6 +208,39 @@ def draw(jobs, ledger):
         yield next_batch
 
 
+def context_rows(root):
+    path = root / reviews.GOLDEN_CONTEXT_DATA
+    if not path.is_file():
+        return []
+    batch = reviews.GOLDEN_CONTEXT
+    locked = read(root / WORK / f"{batch}_plan.json")
+    groups = {
+        item["chunk_id"]: {row["chunk_id"]: row for row in item["windows"]}
+        for item in locked["items"]
+    }
+    result = []
+    for group in reviews.stage_rows(root, batch, path):
+        items = groups[group["chunk_id"]]
+        for row in group["windows"]:
+            original = items[row["chunk_id"]]
+            if (
+                row["review_batch"] != batch
+                or row["model_tier"] != reviews.ASTRA
+                or row["split"] != "golden_eval"
+                or row["response_id"] != group["response_id"]
+                or any(
+                    row[name] != original[name]
+                    for name in ("video_id", "session_id", "source_sha256", "timestamps")
+                )
+                or row["review_window"] != original["timestamps"]
+                or Path(row["sheet"]).name != row["sheet"]
+                or digest(root / WORK / batch / row["sheet"]) != row["sheet_sha256"]
+            ):
+                raise ValueError("Context review differs from its frozen source evidence")
+            result.append(row)
+    return result
+
+
 def finalize(root):
     raw = reviews.stage_rows(root, reviews.GOLDEN, root / RAW)
     entries = defaultdict(list)
@@ -269,6 +302,26 @@ def finalize(root):
                 dict(row, benchmark_group=role, benchmark_id=f"TTG{len(selected) + 1:03d}")
             )
         raw += new
+    contextual = context_rows(root)
+    for row in sorted(
+        contextual,
+        key=lambda value: (
+            -(value["highlight_score"] or 0),
+            -value["confidence"],
+            value["chunk_id"],
+        ),
+    ):
+        role = bucket(row)
+        if role is None:
+            continue
+        entries[role].append(row)
+        if sum(value["benchmark_group"] == role for value in selected) >= QUOTAS[role]:
+            continue
+        if any(reviews.overlaps(row, original) for original in selected):
+            raise ValueError("Context review duplicates a selected benchmark window")
+        used_by_date[row["session_id"]] += 1
+        selected.append(dict(row, benchmark_group=role, benchmark_id=f"TTG{len(selected) + 1:03d}"))
+    raw += contextual
     dataset = root / DATA
     save_jsonl(dataset, selected)
     counts = Counter(row["benchmark_group"] for row in selected)
