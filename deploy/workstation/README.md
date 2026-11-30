@@ -6,7 +6,7 @@
 
 ## 部署 V5 剪輯
 
-Studio 1.8.0 在剪輯工作站用 `uv sync --locked --no-dev --group train` 安裝姿態擷取所需的 PyTorch 與 TorchVision。核對服務執行環境可用 CUDA、TorchVision 偵測算子及 FFmpeg NVDEC。
+Studio 1.8 在剪輯工作站用 `uv sync --locked --no-dev --group train` 安裝姿態擷取所需的 PyTorch 與 TorchVision。核對服務執行環境可用 CUDA、TorchVision 偵測算子及 FFmpeg NVDEC。1.8.1 的發佈 wheel 包含通過驗收的 V5.1 分類權重，姿態擷取沿用工作區 `data/models` 裡的既有 Keypoint R-CNN 權重。
 
 將通過五折驗收的 `v5_scene_ranker.npz` 和對應的 `keypointrcnn_resnet50_fpn_coco-fc266e95.pth` 放入私有 `workspace/models/`。切換前核對兩份檔案的 SHA-256 和檔案權限。啟用後，用一部原片跑完整剪輯，從該工作的 `analysis.json` 驗證 `algorithm_version` 為 `point-reel-v5-scene-cascade`，並核對逐候選的場景欄位及可播放的精華。缺少必要模型或可靠桌面校正時，工作會記錄警告並沿用原候選流程。
 

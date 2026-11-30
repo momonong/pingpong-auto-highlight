@@ -13,6 +13,7 @@ from pingpong_highlight.pipeline.models import MediaInfo
 
 TRACE_VERSION = "v5.1-global-pose-entropy-1"
 VERSION = "v5.1-global-pose-entropy-context-2"
+STANCE_VERSION = "v5.1-global-pose-stance-3"
 FPS, WIDTH, HEIGHT = 4, 480, 272
 CONTEXT_SEC = 12.0
 CORE_FEATURES = (
@@ -65,7 +66,11 @@ FEATURES = (
     "long_context_interval_mad",
     "candidate_reset_differential",
 )
-FEATURE_SCHEMAS = {TRACE_VERSION: CORE_FEATURES, VERSION: FEATURES}
+_PAIR_MOTION = ("speed", "separation_change", "high_drift", "low_drift", "seen")
+STANCE_FEATURES = CORE_FEATURES + tuple(
+    f"{scope}_pair_{feature}" for scope in ("window", "nearby") for feature in _PAIR_MOTION
+)
+FEATURE_SCHEMAS = {TRACE_VERSION: CORE_FEATURES, VERSION: FEATURES, STANCE_VERSION: STANCE_FEATURES}
 
 
 @dataclass(frozen=True)
@@ -272,7 +277,40 @@ def context_cadence(peaks, start, end, duration):
     return np.asarray([longest / duration_long, steady / len(groups), rate, mad, restart - rate])
 
 
-def window(audio, trace, scale, start, end, duration, angles, travel):
+def _pair_motion(poses):
+    observed = np.isfinite(poses[:, :, :3]).all(axis=(1, 2))
+    paired = poses[observed, :, :3]
+    if len(paired) < 6:
+        return [0.0] * len(_PAIR_MOTION)
+    separation = np.median(np.abs(paired[:, 0, :2] - paired[:, 1, :2]), axis=0)
+    # A clip's dominant image-space separation axis gives the same player order
+    # even when detection confidence changes. This also supports end-on cameras.
+    ordering = np.argsort(paired[:, :, int(separation.argmax())], axis=1)
+    players = np.take_along_axis(paired, ordering[:, :, None], axis=1)
+    height = np.maximum(np.median(players[:, :, 2], axis=0), 0.1)
+    between = (players[:, 1, :2] - players[:, 0, :2]) / np.sqrt(np.prod(height))
+    variation = np.ptp(np.quantile(between, [0.1, 0.9], axis=0), axis=0)
+    positions = players[:, :, :2] / height[None, :, None]
+    consecutive = np.diff(np.flatnonzero(observed)) == 1
+    velocity = np.linalg.norm(np.diff(positions, axis=0)[consecutive], axis=-1)
+    excursions = np.ptp(np.quantile(positions, [0.1, 0.9], axis=0), axis=0)
+    drift = np.linalg.norm(excursions, axis=-1)
+    return [
+        float(velocity.mean()) if len(velocity) else 0.0,
+        float(np.linalg.norm(variation)),
+        float(drift.max()),
+        float(drift.min()),
+        float(observed.mean()),
+    ]
+
+
+def stance_window(trace, start, end):
+    a, b = round(start * FPS), round(end * FPS)
+    nearby = 10 * FPS
+    return _pair_motion(trace.pose[a:b]) + _pair_motion(trace.pose[max(0, a - nearby) : b + nearby])
+
+
+def window(audio, trace, scale, start, end, duration, angles, travel, *, schema=VERSION):
     acoustic = scene_audio.section(audio, start, end, duration)
     impacts = acoustic["hits"]
     gaps = np.diff(impacts)
@@ -327,10 +365,13 @@ def window(audio, trace, scale, start, end, duration, angles, travel):
         active - context_active,
         float(np.mean(np.asarray(sync) >= 2.4)) if len(sync) else 0.0,
         np.quantile(local[:, 5], 0.90),
-        *context_cadence(audio.peaks, start, end, duration),
     ]
+    if schema == STANCE_VERSION:
+        features.extend(stance_window(trace, start, end))
+    elif schema == VERSION:
+        features.extend(context_cadence(audio.peaks, start, end, duration))
     result = np.asarray(features, dtype=np.float32)
-    if result.shape != (len(FEATURES),) or not np.isfinite(result).all():
+    if result.shape != (len(FEATURE_SCHEMAS[schema]),) or not np.isfinite(result).all():
         raise ValueError("V5.1 fallback inputs do not match the model schema")
     return result
 

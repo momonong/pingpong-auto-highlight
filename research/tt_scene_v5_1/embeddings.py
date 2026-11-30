@@ -9,7 +9,6 @@ import sqlite3
 import subprocess
 import uuid
 from contextlib import closing
-from decimal import ROUND_CEILING, Decimal
 from fcntl import LOCK_EX, LOCK_NB, flock
 from pathlib import Path
 
@@ -114,7 +113,7 @@ def corpus(root):
                 entry["sources"].append(source)
 
     inputs = sorted((root / "dataset").glob("tt_*.jsonl"))
-    inputs.extend((root / golden.DATA, root / golden.RAW))
+    inputs.extend((root / golden.DATA, root / golden.RAW, root / reviews.GOLDEN_SUPPLEMENT_DATA))
     for path in inputs:
         if not path.is_file():
             continue
@@ -156,7 +155,7 @@ def _checked_vectors(response, expected, upper_tokens):
     return vectors, tokens
 
 
-def _index(connection, entries, cap):
+def _index(connection, entries, cap, *, original_hash=None, baseline=None):
     binding = json.dumps(
         {
             "schema": SCHEMA,
@@ -184,11 +183,38 @@ def _index(connection, entries, cap):
         );
     """)
     existing = connection.execute("SELECT binding FROM settings").fetchall()
-    if existing and existing != [(binding,)]:
-        raise ValueError("Embedding index is bound to a different corpus or phase-3 receipt")
     with connection:
         if not existing:
             connection.execute("INSERT INTO settings VALUES (?)", (binding,))
+        elif existing != [(binding,)]:
+            if (
+                len(existing) != 1
+                or not baseline
+                or baseline["index_sha256"] != original_hash
+                or baseline["eligible"] != baseline["indexed"]
+                or baseline["held_usd"] != 0
+            ):
+                raise ValueError(
+                    "Embedding index is bound to a different corpus or phase-3 receipt"
+                )
+            previous = json.loads(existing[0][0])
+            current = json.loads(binding)
+            attributes = {"schema", "model", "price", "credential_ref", "endpoint"}
+            if any(previous[name] != current[name] for name in attributes):
+                raise ValueError("The initial embedding index used an incompatible schema")
+            saved = connection.execute("SELECT id, text FROM vectors").fetchall()
+            if len(saved) != baseline["indexed"] or any(
+                key not in entries or text != entries[key]["text"] for key, text in saved
+            ):
+                raise ValueError("Updated embedding corpus omits previously indexed evidence")
+            connection.executemany(
+                "UPDATE vectors SET sources=? WHERE id=?",
+                [
+                    (json.dumps(entries[key]["sources"], ensure_ascii=False), key)
+                    for key, _ in saved
+                ],
+            )
+            connection.execute("UPDATE settings SET binding=?", (binding,))
         connection.execute("UPDATE receipts SET state='unknown' WHERE state='reserved'")
 
 
@@ -287,14 +313,30 @@ def _receipt(connection, destination, entries, cap):
 
 def build(root):
     gold = read(root / reviews.WORK / reviews.GOLDEN / "stage_result.json")["usage"]
-    consumed = Decimal(str(gold["spend_upper_usd"])) * reviews.meter.NANO
-    cap = max(0, reviews.GOLDEN_CAP - int(consumed.to_integral_value(rounding=ROUND_CEILING)))
+    consumed = reviews.nanodollars(gold["spend_upper_usd"])
+    supplement = root / reviews.WORK / f"{reviews.GOLDEN_SUPPLEMENT}_plan.json"
     entries = corpus(root)
     directory = root / ROOT
     directory.mkdir(parents=True, exist_ok=True)
     destination = directory / "index.sqlite3"
+    original_hash = digest(destination) if destination.is_file() else None
+    prior_index = None
+    if supplement.is_file():
+        snapshot = root / reviews.EMBEDDING_BASE
+        prior_index = read(root / reviews.EMBEDDING_RECEIPT)
+        if not snapshot.is_file():
+            if prior_index["index_sha256"] != original_hash or prior_index["held_usd"] != 0:
+                raise ValueError(
+                    "The original embeddings must be settled before extending the index"
+                )
+            save(snapshot, prior_index)
+        supplement_cap = reviews.stage_cap(root, reviews.GOLDEN_SUPPLEMENT)
+        if read(supplement)["cap_nusd"] != supplement_cap:
+            raise ValueError("The supplementary review budget changed")
+        consumed += supplement_cap
+    cap = max(0, reviews.GOLDEN_CAP - consumed)
     with closing(sqlite3.connect(destination)) as connection:
-        _index(connection, entries, cap)
+        _index(connection, entries, cap, original_hash=original_hash, baseline=prior_index)
         _run(connection, entries, cap)
         receipt = _receipt(connection, destination, entries, cap)
     save(directory / "receipt.json", receipt)

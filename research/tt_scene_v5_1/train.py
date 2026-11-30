@@ -14,7 +14,7 @@ from research.tt_highlights_v1.common import digest, read, save
 from research.tt_scene_v4.features import save_arrays
 from research.tt_scene_v5 import corpus, prepare, train
 from research.tt_scene_v5_1 import pilot, reviews
-from research.tt_scene_v5_1.prepare import FEATURES_FILE
+from research.tt_scene_v5_1.prepare import FEATURES_FILE, STANCE_FILE
 from research.tt_v3_student.corpus import ASTRA, SOL, jsonl, save_jsonl
 
 WEIGHTS = Path("data/models/v5_1_scene_ranker.npz")
@@ -41,10 +41,8 @@ PRACTICE_FEATURES = (
 )
 
 
-def _augmented(root):
-    plan = reviews.augmentation_plan(root)
-    raw = root / reviews.AUGMENT_DATA
-    proof = read(root / reviews.WORK / reviews.AUGMENT / "stage_result.json")
+def _paired_labels(root, plan, raw, stage, *, borderline=False):
+    proof = read(root / reviews.WORK / stage / "stage_result.json")
     if proof["dataset_sha256"] != digest(raw):
         raise ValueError("The camera evidence changed after review")
     observations = defaultdict(dict)
@@ -68,12 +66,18 @@ def _augmented(root):
             continue
         sol, astra = labels[SOL], labels[ASTRA]
         agreed = sol["scene_type"] == astra["scene_type"] and not sol["contextual_only"]
-        if (
-            astra["scene_type"] not in scene_ranker.CLASSES
-            or astra["contextual_only"]
-            or astra["confidence"] < (0.80 if agreed else 0.93)
-        ):
+        if astra["scene_type"] not in scene_ranker.CLASSES or astra["contextual_only"]:
             continue
+        if borderline:
+            if not agreed or min(sol["confidence"], astra["confidence"]) < 0.70:
+                continue
+            # This pair was sampled near a boundary. Both independent judgments
+            # must agree and its weight is limited by the weaker observation.
+            weight = 0.65 * min(sol["confidence"], astra["confidence"])
+        else:
+            if astra["confidence"] < (0.80 if agreed else 0.93):
+                continue
+            weight = 0.90 if agreed else 0.55
         result.append(
             {
                 name: astra[name]
@@ -88,14 +92,26 @@ def _augmented(root):
             }
             | dict(
                 benchmark=False,
-                label_weight=0.90 if agreed else 0.55,
+                label_weight=weight,
                 quality=astra["highlight_score"],
-                provenance="v5_1_augmented_astra_with_sol_review",
+                provenance=stage,
             )
         )
     if not result:
         raise ValueError("No source-anchored V5.1 augmentation labels available")
     return result
+
+
+def _augmented(root, *, stance=False):
+    rows = _paired_labels(
+        root, reviews.augmentation_plan(root), reviews.augmentation_raw(root), reviews.AUGMENT
+    )
+    if stance:
+        path = root / reviews.WORK / f"{reviews.DRILL_SUPPORT}_plan.json"
+        rows += _paired_labels(
+            root, read(path), root / reviews.DRILL_DATA, reviews.DRILL_SUPPORT, borderline=True
+        )
+    return rows
 
 
 def _add_cadence(work, manifest, records):
@@ -119,8 +135,10 @@ def _add_cadence(work, manifest, records):
 def _practice_detector(values, target, rows, device, seed):
     active = target != 2
     values, target = values[active], target[active]
-    primary = [scene_global.FEATURES.index(name) for name in PRACTICE_FEATURES]
-    secondary = list(range(len(scene_global.FEATURES), values.shape[1]))
+    count = values.shape[1] - scene_cadence.DIMENSION
+    names = next(names for names in scene_global.FEATURE_SCHEMAS.values() if len(names) == count)
+    primary = [i for i, name in enumerate(names) if name in PRACTICE_FEATURES or "_pair_" in name]
+    secondary = list(range(count, values.shape[1]))
     ignored = np.ones(values.shape[1], dtype=bool)
     ignored[primary + secondary] = False
     center, spread = train.scaler(values)
@@ -154,7 +172,22 @@ def _practice_detector(values, target, rows, device, seed):
     return result
 
 
-def _fit(values, cadence, regularity, target, rows, routed, device, seed, practice):
+def _point_floor(values, ranks, candidate_matches, device, seed):
+    held_scores = []
+    for i, _, mask, subset, _, _ in ranks:
+        accepted = mask & candidate_matches
+        if not accepted.any():
+            continue
+        rank, _ = train.fit_rank(
+            values[~mask], subset, device, seed + i, ("global_linear", 0, None)
+        )
+        held_scores.extend(scene_ranker.point_quality(rank, values[accepted]).tolist())
+    # Preserve 95% of inner out-of-session, confirmed matches admitted by the
+    # low-confidence camera route. Its cohort is smaller than the overall set.
+    return float(np.quantile(held_scores, 0.05)) if len(held_scores) >= 20 else 0.0
+
+
+def _fit(values, cadence, regularity, target, rows, routed, device, seed, practice, guard=False):
     sessions = np.asarray([r["session_id"] for r in rows])
     reference = np.asarray([r["benchmark"] for r in rows], dtype=bool)
     auxiliary = []
@@ -233,6 +266,7 @@ def _fit(values, cadence, regularity, target, rows, routed, device, seed, practi
                                 inner_low_confidence=routed_result,
                             ),
                         )
+                        accepted_matches = valid & routed & (target == 0) & admitted
     chosen = best[1]
     scene = pilot.fallback_head(
         values,
@@ -252,6 +286,10 @@ def _fit(values, cadence, regularity, target, rows, routed, device, seed, practi
         cadence_cutoff=cutoff,
         **{name: chosen[name] for name in ("threshold", "margin", "cadence_policy")},
     )
+    if guard:
+        quality = _point_floor(values, auxiliary, accepted_matches, device, seed)
+        model["minimum_point_quality"] = chosen["minimum_point_quality"] = quality
+        chosen["point_quality_calibration_count"] = int(accepted_matches.sum())
     if chosen["cadence_policy"] == scene_ranker.PRACTICE_POLICY:
         model.update(
             practice=_practice_detector(combinations, target, rows, device, seed),
@@ -260,24 +298,32 @@ def _fit(values, cadence, regularity, target, rows, routed, device, seed, practi
     return model, chosen | {"pairs": pairs}
 
 
-def run(root, device, *, diagnostic=False, practice=False, core=False):
-    if core and practice:
+def run(root, device, *, diagnostic=False, practice=False, core=False, stance=False, guard=False):
+    if core and (practice or stance):
         raise ValueError("The practice refinement needs the long-context features")
     work = root / reviews.WORK
     previous = root / corpus.WORK
     manifest = corpus.source_manifest(root)
     records = jsonl(previous / "merged_reference.jsonl")
-    support = [] if diagnostic else _augmented(root)
+    support = [] if diagnostic else _augmented(root, stance=stance)
     reference_keys = {row["chunk_id"] for row in records}
     if any(row["chunk_id"] in reference_keys for row in support):
         raise ValueError("Augmentation duplicates the original benchmark cohort")
-    features = work / ("fallback_features.npz" if core else FEATURES_FILE)
-    version = scene_global.TRACE_VERSION if core else scene_global.VERSION
+    filename, version = FEATURES_FILE, scene_global.VERSION
+    if core:
+        filename, version = "fallback_features.npz", scene_global.TRACE_VERSION
+    elif stance:
+        filename, version = STANCE_FILE, scene_global.STANCE_VERSION
+    features = work / filename
     receipt = read(features.with_suffix(".json"))
     if (
         receipt["schema"] != version
         or receipt["sha256"] != digest(features)
         or receipt["reference_sha256"] != digest(previous / "merged_reference.jsonl")
+        or (
+            stance
+            and receipt["drill_plan_sha256"] != digest(work / f"{reviews.DRILL_SUPPORT}_plan.json")
+        )
     ):
         raise ValueError("V5.1 feature proof is invalid")
     with np.load(features, allow_pickle=False) as cache:
@@ -310,6 +356,7 @@ def run(root, device, *, diagnostic=False, practice=False, core=False):
             device,
             train.SEED + n * 17,
             practice,
+            guard,
         )
         decision = scene_ranker.predict_global(fallback, x[held], cadence[held], regularity[held])
         measured = []
@@ -355,7 +402,9 @@ def run(root, device, *, diagnostic=False, practice=False, core=False):
         and target_day["n"] == 24
         and target_day["accepted"] >= 17
     )
-    model, controls = _fit(x, cadence, regularity, y, records, routed, device, train.SEED, practice)
+    model, controls = _fit(
+        x, cadence, regularity, y, records, routed, device, train.SEED, practice, guard
+    )
     base_checkpoint = root / corpus.WEIGHTS
     scene_ranker.load(base_checkpoint)
     with np.load(base_checkpoint, allow_pickle=False) as arrays:
@@ -370,10 +419,14 @@ def run(root, device, *, diagnostic=False, practice=False, core=False):
         loso_20261128_accepted=target_day["accepted"],
     )
     prefix = "diagnostic" if diagnostic else "augmented"
-    if not core:
+    if stance:
+        prefix = f"stance_{prefix}"
+    elif not core:
         prefix = f"context_{prefix}"
     if practice:
         prefix += "_practice"
+    if guard:
+        prefix += "_point_guard_95"
     destination = (
         root / WEIGHTS if accepted and not diagnostic else work / f"{prefix}_candidate.npz"
     )
@@ -405,6 +458,8 @@ def main():
     parser.add_argument("--diagnostic", action="store_true")
     parser.add_argument("--practice-boundary", action="store_true")
     parser.add_argument("--core-features", action="store_true")
+    parser.add_argument("--stance", action="store_true")
+    parser.add_argument("--point-guard", action="store_true")
     args = parser.parse_args()
     os.umask(0o077)
     torch.set_num_threads(1)
@@ -414,6 +469,8 @@ def main():
         diagnostic=args.diagnostic,
         practice=args.practice_boundary,
         core=args.core_features,
+        stance=args.stance,
+        guard=args.point_guard,
     )
     print(result["metrics"], result["accepted"], flush=True)
 

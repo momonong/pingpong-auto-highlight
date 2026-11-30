@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pingpong-auto-highlight"
-version = "1.8.0"
+version = "1.8.1"
 description = "Local-first, resumable table-tennis point-reel editing"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -48,6 +48,7 @@ highlightcraft-preannotate = "pingpong_highlight.preannotate:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pingpong_highlight"]
+artifacts = ["/src/pingpong_highlight/models/v5_1_scene_ranker.npz"]
 
 [tool.pytest.ini_options]
 addopts = "-q"

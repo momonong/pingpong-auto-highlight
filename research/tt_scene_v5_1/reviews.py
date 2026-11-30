@@ -6,25 +6,34 @@ import os
 from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from decimal import ROUND_CEILING, Decimal
 from fcntl import LOCK_EX, LOCK_NB, flock
 from itertools import pairwise
 from pathlib import Path
 
 from research.tt_cluster_distill.frames import EVIDENCE_PIXELS
 from research.tt_full_corpus import reviews as meter
-from research.tt_highlights_v1.common import digest, read, save
+from research.tt_highlights_v1.common import digest, read, save, write_text
 from research.tt_scene_v4.review import target_times
 from research.tt_scene_v5 import corpus, review
 from research.tt_scene_v5_1.diagnose import SESSION, WORK
 from research.tt_v3_student.campaign import KEY_REF, api_key
-from research.tt_v3_student.corpus import ASTRA, SOL, V3, jsonl
+from research.tt_v3_student.corpus import ASTRA, SOL, V3, jsonl, save_jsonl
 
 AUGMENT = "tt_scene_distill_v5_1_augmented"
 GOLDEN = "tt_golden_eval_100"
+DRILL_SUPPORT = "tt_scene_distill_v5_1_drill_support"
+GOLDEN_SUPPLEMENT = "tt_golden_timeline_supplement"
 AUGMENT_DATA = Path(f"dataset/{AUGMENT}.jsonl")
+AUGMENT_INITIAL = WORK / "augmentation_first_30.jsonl"
+DRILL_DATA = WORK / "drill_support_observations.jsonl"
+GOLDEN_SUPPLEMENT_DATA = WORK / "golden_supplement_observations.jsonl"
+EMBEDDING_RECEIPT = Path("data/embeddings/receipt.json")
+EMBEDDING_BASE = EMBEDDING_RECEIPT.with_name("base_receipt.json")
 VERSION = "v5_1_observable_scene_and_ball_path_1"
 AUGMENT_CAP = 25 * meter.NANO
 GOLDEN_CAP = 30 * meter.NANO
+SUPPLEMENT_VECTOR_RESERVE = 50_000_000
 
 
 def bounds(item):
@@ -203,18 +212,83 @@ def row(item, record):
     return review.row(item, record) | {"candidate_slice": item.get("candidate_slice")}
 
 
-def run(root, locked, target, workers, *, draw=None):
+def nanodollars(value):
+    return int((Decimal(str(value)) * meter.NANO).to_integral_value(rounding=ROUND_CEILING))
+
+
+def stage_rows(root, batch, data):
+    receipt = read(root / WORK / batch / "stage_result.json")
+    if receipt["dataset_sha256"] != digest(data):
+        raise ValueError(f"{batch} dataset differs from its review receipt")
+    rows = jsonl(data)
+    by_model = Counter(row["model_tier"] for row in rows)
+    if by_model != {
+        model: counts.get("completed", 0) for model, counts in receipt["receipts"].items()
+    }:
+        raise ValueError(f"{batch} result count differs from its review receipt")
+    return rows
+
+
+def augmentation_raw(root):
+    original = root / AUGMENT_INITIAL
+    return original if original.is_file() else root / AUGMENT_DATA
+
+
+def finalize_augmentation(root):
+    destination = root / AUGMENT_DATA
+    original = augmentation_raw(root)
+    initial = stage_rows(root, AUGMENT, original)
+    additional = stage_rows(root, DRILL_SUPPORT, root / DRILL_DATA)
+    rows = initial + additional
+    keys = {(row["chunk_id"], row["model_tier"]) for row in rows}
+    if len(keys) != len(rows) or len(keys) != 2 * len({chunk for chunk, _ in keys}):
+        raise ValueError("The augmentation dataset requires distinct Sol/Astra pairs")
+    if original == destination:
+        write_text(root / AUGMENT_INITIAL, original.read_text(encoding="utf-8"))
+        if digest(root / AUGMENT_INITIAL) != digest(original):
+            raise ValueError("The initial augmentation copy failed its checksum")
+    save_jsonl(destination, rows)
+    summary = {"clips": len(keys) // 2, "labels": len(rows), "sha256": digest(destination)}
+    save(root / WORK / "augmentation_receipt.json", summary)
+    return summary
+
+
+def stage_cap(root, batch):
+    if batch in (AUGMENT, GOLDEN):
+        return {AUGMENT: AUGMENT_CAP, GOLDEN: GOLDEN_CAP}[batch]
+    previous = {DRILL_SUPPORT: AUGMENT, GOLDEN_SUPPLEMENT: GOLDEN}[batch]
+    stage = root / WORK / previous
+    cap = stage_cap(root, previous)
+    proof = read(stage / "stage_result.json")["usage"]
+    current = meter.usage_summary(stage, batch=previous, cap=cap, models=(SOL, ASTRA))
+    if proof != current or current["active_reserved_count"]:
+        raise ValueError("Previous review spending must be settled before extending a campaign")
+    used = nanodollars(current["spend_upper_usd"])
+    if batch == GOLDEN_SUPPLEMENT:
+        baseline = root / EMBEDDING_BASE
+        embedding = read(baseline if baseline.is_file() else root / EMBEDDING_RECEIPT)
+        used += nanodollars(embedding["spent_usd"]) + nanodollars(embedding["held_usd"])
+        used += SUPPLEMENT_VECTOR_RESERVE
+    if used >= cap:
+        raise ValueError("The authorized stage has no supplementary budget")
+    return cap - used
+
+
+def run(root, locked, target, workers, *, draw=None, request_builder=request):
     batch, cap = locked["batch"], locked["cap_nusd"]
-    expected_cap = {AUGMENT: AUGMENT_CAP, GOLDEN: GOLDEN_CAP}
+    work = root / WORK / batch
+    if (batch == AUGMENT and (root / AUGMENT_INITIAL).exists()) or (
+        batch == GOLDEN and (root / EMBEDDING_RECEIPT).exists()
+    ):
+        raise ValueError("The initial review campaign has been sealed for combined export")
     if (
         not 1 <= workers <= 6
-        or expected_cap[batch] != cap
+        or stage_cap(root, batch) != cap
         or (meter.SOL, meter.ASTRA) != (SOL, ASTRA)
     ):
         raise ValueError("Review requires exact OpenAI model IDs and the campaign's cap")
     if meter.ENDPOINT != "https://api.openai.com/v1/responses":
         raise ValueError("Direct OpenAI Responses API is required")
-    work = root / WORK / batch
     index = work / "frame_indexes"
     index.mkdir(exist_ok=True, parents=True)
     items = {r["chunk_id"]: r for r in locked["items"]}
@@ -232,11 +306,13 @@ def run(root, locked, target, workers, *, draw=None):
         batch=batch,
         cap_nusd=cap,
         plan_sha256=meter._sha(locked),
-        rubric=VERSION,
+        rubric=locked["rubric"],
         credential_ref=KEY_REF,
         endpoint=meter.ENDPOINT,
         dataset=str(data),
     )
+    if "max_output_tokens" in locked:
+        binding["max_output_tokens"] = locked["max_output_tokens"]
     ledger = meter._Ledger(
         work,
         data,
@@ -256,7 +332,7 @@ def run(root, locked, target, workers, *, draw=None):
                 if not ledger.pending((chunk, model)):
                     return None
                 ledger.check_dispatch(model)
-            payload, proof = request(item, model, work)
+            payload, proof = request_builder(item, model, work)
             meter._submit_review(
                 ledger,
                 item,
@@ -270,7 +346,7 @@ def run(root, locked, target, workers, *, draw=None):
                     frame_proof=proof,
                     review_reason=item["selection_reason"],
                 ),
-                VERSION,
+                locked["rubric"],
                 batch,
             )
         except (meter.ReviewGap, meter.BudgetReached) as exc:
@@ -315,7 +391,7 @@ def run(root, locked, target, workers, *, draw=None):
 
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("phase", choices=("plan-augmentation", "augment"))
+    cli.add_argument("phase", choices=("plan-augmentation", "augment", "finalize-augmentation"))
     cli.add_argument("--root", type=Path, required=True)
     cli.add_argument("--workers", type=int, default=4)
     args = cli.parse_args()
@@ -323,6 +399,9 @@ def main():
     root = args.root.resolve()
     with (root / WORK / "augmentation.lock").open("a") as lock:
         flock(lock, LOCK_EX | LOCK_NB)
+        if args.phase == "finalize-augmentation":
+            print(finalize_augmentation(root), flush=True)
+            return
         plan = augmentation_plan(root)
         print(dict(Counter(row["selection_reason"] for row in plan["items"])), flush=True)
         if args.phase == "augment":

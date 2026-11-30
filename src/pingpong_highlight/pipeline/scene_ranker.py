@@ -114,10 +114,16 @@ def _scene_decisions(model, scene, rank_values, filtered):
     admit = match_policy(scene, model["threshold"], model["margin"]) & ~filtered
     strength = np.zeros(len(rank_values), dtype=np.float32)
     if admit.any():
-        raw = mlp(model["rank"], rank_values[admit])[:, 0]
-        strength[admit] = 10 / (1 + np.exp(-np.clip(raw, -24, 24)))
+        strength[admit] = point_quality(model["rank"], rank_values[admit])
+        admit &= strength >= model.get("minimum_point_quality", 0)
+        strength[~admit] = 0
     classes = np.where(filtered, 1, np.argmax(scene, axis=1))
     return SceneDecisions(scene, admit, classes, strength, filtered)
+
+
+def point_quality(head, rank_values):
+    raw = mlp(head, rank_values)[:, 0]
+    return 10 / (1 + np.exp(-np.clip(raw, -24, 24)))
 
 
 def fallback_policy(visual, cadence, regularity, cutoff, policy):
@@ -335,11 +341,16 @@ def load(path: Path, *, require_acceptance: bool = True) -> dict[str, Any]:
         if cadence_policy not in (*FALLBACK_CADENCE_POLICIES, PRACTICE_POLICY):
             raise ValueError("Invalid fallback cadence policy")
         result["fallback"] = controls | {
+            "schema": schema,
             "scene": _head(arrays, "global_scene__", dimension, 3),
             "rank": _head(arrays, "global_rank__", dimension, 1),
             "cadence": _head(arrays, "global_cadence__", scene_cadence.DIMENSION, 3),
             "cadence_policy": cadence_policy,
         }
+        minimum_quality = float(arrays.get("global_minimum_point_quality", np.asarray(0)).item())
+        if not 0 <= minimum_quality <= 10:
+            raise ValueError("Invalid fallback point-quality floor")
+        result["fallback"]["minimum_point_quality"] = minimum_quality
         if cadence_policy == PRACTICE_POLICY:
             cutoff = float(arrays["global_practice_threshold"].item())
             if not 0 <= cutoff <= 1:

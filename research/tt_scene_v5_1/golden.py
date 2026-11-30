@@ -209,7 +209,7 @@ def draw(jobs, ledger):
 
 
 def finalize(root):
-    raw = jsonl(root / RAW)
+    raw = reviews.stage_rows(root, reviews.GOLDEN, root / RAW)
     entries = defaultdict(list)
     for row in raw:
         usable = bucket(row)
@@ -238,6 +238,37 @@ def finalize(root):
             selected.append(
                 dict(row, benchmark_group=role, benchmark_id=f"TTG{len(selected) + 1:03d}")
             )
+    supplemental = root / reviews.GOLDEN_SUPPLEMENT_DATA
+    if supplemental.is_file():
+        batch = reviews.GOLDEN_SUPPLEMENT
+        frozen = read(root / WORK / f"{batch}_plan.json")
+        items = {row["chunk_id"]: row for row in frozen["items"]}
+        new = reviews.stage_rows(root, batch, supplemental)
+        for row in sorted(new, key=lambda value: (-value["confidence"], value["chunk_id"])):
+            item = items[row["chunk_id"]]
+            if (
+                row["review_batch"] != batch
+                or row["model_tier"] != reviews.ASTRA
+                or row["split"] != "golden_eval"
+                or any(
+                    row[name] != item[name]
+                    for name in ("video_id", "session_id", "source_sha256", "timestamps")
+                )
+                or row["review_window"] != item["views"][reviews.ASTRA]["timestamps"]
+                or any(reviews.overlaps(row, original) for original in raw)
+            ):
+                raise ValueError("Supplementary golden observation differs from its frozen source")
+            role = bucket(row)
+            if role is None:
+                continue
+            entries[role].append(row)
+            if sum(value["benchmark_group"] == role for value in selected) >= QUOTAS[role]:
+                continue
+            used_by_date[row["session_id"]] += 1
+            selected.append(
+                dict(row, benchmark_group=role, benchmark_id=f"TTG{len(selected) + 1:03d}")
+            )
+        raw += new
     dataset = root / DATA
     save_jsonl(dataset, selected)
     counts = Counter(row["benchmark_group"] for row in selected)

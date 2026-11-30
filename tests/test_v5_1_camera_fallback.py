@@ -30,6 +30,35 @@ def test_camera_shape_and_detector_support_both_gate_table_projection():
     assert invalid_consensus.confidence == 0
 
 
+def test_unrectified_pair_motion_is_invariant_to_detection_order():
+    pose = np.zeros((8, 2, 9), dtype=np.float32)
+    pose[:, :, 2] = [0.2, 0.32]
+    pose[:, 0, 0] = np.linspace(0.25, 0.35, len(pose))
+    pose[:, 1, :2] = [0.75, 0.5]
+    pose[:, 0, 1] = 0.5
+    swapped = pose.copy()
+    swapped[::2] = swapped[::2, ::-1]
+    np.testing.assert_allclose(scene_global._pair_motion(pose), scene_global._pair_motion(swapped))
+
+
+def test_point_quality_guard_rejects_a_low_ranked_scene_only():
+    head = dict(
+        center=np.asarray([0.0]),
+        scale=np.asarray([1.0]),
+        W0=np.asarray([[1.0]]),
+        b0=np.asarray([0.0]),
+    )
+    scenes = np.asarray([[0.8, 0.1, 0.1], [0.8, 0.1, 0.1]])
+    out = scene_ranker._scene_decisions(
+        dict(threshold=0.6, margin=0.1, rank=head, minimum_point_quality=2.0),
+        scenes,
+        np.asarray([[-2.0], [1.0]]),
+        np.zeros(2, dtype=bool),
+    )
+    assert out.admitted.tolist() == [False, True]
+    assert out.quality[0] == 0.0 < out.quality[1]
+
+
 def test_formal_v5_1_checkpoint_requires_three_recorded_session_gates():
     def evidence(matches, drills, target_day):
         return {

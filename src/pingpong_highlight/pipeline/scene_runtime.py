@@ -140,7 +140,15 @@ def _scene_decisions(source, media, spans, acoustic, table, model, fallback):
         features = np.stack(
             [
                 scene_global.window(
-                    acoustic, trace, scale, start, end, media.duration, angles, travel
+                    acoustic,
+                    trace,
+                    scale,
+                    start,
+                    end,
+                    media.duration,
+                    angles,
+                    travel,
+                    schema=model["fallback"].get("schema", scene_global.VERSION),
                 )
                 for start, end in spans
             ]
