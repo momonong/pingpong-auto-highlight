@@ -137,7 +137,9 @@ def _popen_stdout(command: list[str]) -> subprocess.Popen[bytes]:
     )
 
 
-def open_audio_decoder(path: Path, sample_rate: int) -> subprocess.Popen[bytes]:
+def open_audio_decoder(
+    path: Path, sample_rate: int, *, audio_filter: str | None = None
+) -> subprocess.Popen[bytes]:
     return _popen_stdout(
         [
             "ffmpeg",
@@ -153,6 +155,7 @@ def open_audio_decoder(path: Path, sample_rate: int) -> subprocess.Popen[bytes]:
             "1",
             "-ar",
             str(sample_rate),
+            *(["-af", audio_filter] if audio_filter else []),
             "-f",
             "f32le",
             "pipe:1",
@@ -203,9 +206,7 @@ def open_video_decoder(
     *,
     use_nvdec: bool = False,
 ) -> subprocess.Popen[bytes]:
-    return _popen_stdout(
-        _video_decoder_command(path, fps, frame_size, use_nvdec=use_nvdec)
-    )
+    return _popen_stdout(_video_decoder_command(path, fps, frame_size, use_nvdec=use_nvdec))
 
 
 def finish_decoder(process: subprocess.Popen[bytes], label: str) -> None:
@@ -476,8 +477,7 @@ def _append_hard_cut_concat(
         return "v0", "a0" if with_audio else None
 
     inputs = "".join(
-        f"[v{index}]" + (f"[a{index}]" if with_audio else "")
-        for index in range(clip_count)
+        f"[v{index}]" + (f"[a{index}]" if with_audio else "") for index in range(clip_count)
     )
     if with_audio:
         filters.append(f"{inputs}concat=n={clip_count}:v=1:a=1[vout][aout]")
@@ -677,7 +677,9 @@ def _selected_timeline_aligned(clip: _SelectedClip, *, frame_tolerance: float = 
         start = _media_number(stream, "start_time")
         duration = _media_number(stream, "duration")
         if (
-            start is None or duration is None or duration <= 0
+            start is None
+            or duration is None
+            or duration <= 0
             or abs(start - video_start) > tolerance
             or abs(start + duration - video_end) > tolerance
         ):
@@ -705,10 +707,21 @@ async def _probe_selected_clip(path: Path) -> _SelectedClip:
     )
     result = await _run_selected_reel_command(
         [
-            "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-f", "mov",
-            "-show_entries", f"stream={signature_fields},start_time,duration,nb_frames:"
-            "stream_side_data=rotation:format=start_time,duration", "-show_data_hash", "SHA256",
-            "-of", "json", str(path),
+            "ffprobe",
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            "mov",
+            "-show_entries",
+            f"stream={signature_fields},start_time,duration,nb_frames:"
+            "stream_side_data=rotation:format=start_time,duration",
+            "-show_data_hash",
+            "SHA256",
+            "-of",
+            "json",
+            str(path),
         ]
     )
     if result.returncode != 0:
@@ -734,8 +747,11 @@ async def _probe_selected_clip(path: Path) -> _SelectedClip:
         and (audio is None or (audio.get("codec_name") == "aac" and audio.get("extradata_hash")))
     ):
         copy_signature = [
-            {key: value for key, value in stream.items()
-             if key not in {"start_time", "duration", "nb_frames"}}
+            {
+                key: value
+                for key, value in stream.items()
+                if key not in {"start_time", "duration", "nb_frames"}
+            }
             for stream in streams
         ]
     return _SelectedClip(video, audio, container, duration, copy_signature)
@@ -788,10 +804,30 @@ async def build_selected_reel(clips: list[Path], destination: Path) -> None:
         # AAC encoder priming can overlap at a cut. Let the MP4 muxer adjust its DTS.
         result = await _run_selected_reel_command(
             [
-                "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-f", "concat", "-safe", "0", "-protocol_whitelist", "file", "-i", str(manifest),
-                "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
-                "-movflags", MP4_STREAMING_MOVFLAGS, "-fs", str(MAX_SELECTED_REEL_BYTES),
+                "ffmpeg",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-nostdin",
+                "-y",
+                "-f",
+                "concat",
+                "-safe",
+                "0",
+                "-protocol_whitelist",
+                "file",
+                "-i",
+                str(manifest),
+                "-map",
+                "0:v:0",
+                "-map",
+                "0:a:0?",
+                "-c",
+                "copy",
+                "-movflags",
+                MP4_STREAMING_MOVFLAGS,
+                "-fs",
+                str(MAX_SELECTED_REEL_BYTES),
                 str(destination),
             ]
         )
@@ -813,9 +849,13 @@ async def build_selected_reel(clips: list[Path], destination: Path) -> None:
         width, height = height, width
     result = await _run_selected_reel_command(
         _point_reel_command(
-            clips, destination, width=width - width % 2, height=height - height % 2,
+            clips,
+            destination,
+            width=width - width % 2,
+            height=height - height % 2,
             fps=_parse_rate(first.video.get("r_frame_rate")) or MAX_PLAYBACK_FPS,
-            with_audio=any(source.audio is not None for source in sources), encoder="libx264",
+            with_audio=any(source.audio is not None for source in sources),
+            encoder="libx264",
             selected_audio=[(source.audio_offset(), source.duration) for source in sources],
         )
     )

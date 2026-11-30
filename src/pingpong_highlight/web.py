@@ -738,7 +738,7 @@ def create_app(
 
     app = FastAPI(
         title="Ping-Pong Auto Highlight",
-        version="1.7.0",
+        version="1.8.0",
         lifespan=lifespan,
         root_path=settings.root_path,
         docs_url=None,

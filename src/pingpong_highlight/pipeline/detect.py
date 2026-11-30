@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -200,14 +201,22 @@ def _select_candidates(
     if not candidates:
         return [], [], None
 
-    best_score = max(candidate.score for candidate in candidates)
-    score_threshold = best_score * config.minimum_point_score_ratio
-    decisions = ["below-score-threshold"] * len(candidates)
+    eligible = [
+        index for index, candidate in enumerate(candidates) if candidate.scene_admitted is not False
+    ]
+    best_score = max((candidates[index].score for index in eligible), default=None)
+    score_threshold = (
+        best_score * config.minimum_point_score_ratio if best_score is not None else None
+    )
+    decisions = [
+        "scene-filtered" if c.scene_admitted is False else "below-score-threshold"
+        for c in candidates
+    ]
     ranked_indices = sorted(
         (
             index
-            for index, candidate in enumerate(candidates)
-            if candidate.score >= score_threshold
+            for index in eligible
+            if score_threshold is not None and candidates[index].score >= score_threshold
         ),
         key=lambda index: (
             -candidates[index].score,
@@ -254,11 +263,15 @@ def detect_points(
     audio: AudioFeatures,
     motion: MotionFeatures,
     config: DetectionConfig | None = None,
+    *,
+    rank_candidates: Callable[[list[PointCandidate]], list[PointCandidate]] | None = None,
 ) -> PointDetection:
     config = config or DetectionConfig()
     raw_candidates = _audio_candidates(audio, motion, config)
     if not raw_candidates:
         raw_candidates = _motion_candidates(motion, config)
+    if raw_candidates and rank_candidates is not None:
+        raw_candidates = rank_candidates(raw_candidates)
     candidates, selected_candidates, score_threshold = _select_candidates(
         duration,
         raw_candidates,

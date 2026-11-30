@@ -29,6 +29,8 @@ INPUT_PAD = 1024
 SHORT_CONTEXT = 272_000
 STAGES = {SOL: "sol", ASTRA: "astra"}
 FRAME_COUNTS = {SOL: 8, ASTRA: 12}
+TRAJECTORY_FOCUS = "hard_negative_trajectory"
+TRAJECTORY_FAULTS = ("serve_fault", "net_error", "out_of_bounds", "missed_return")
 MAX_OUTPUT = {SOL: 4_096, ASTRA: 8_192}
 JOURNAL = "review_ledger.sqlite3"
 BINDING = "review_batch.json"
@@ -191,15 +193,16 @@ def _meter_cost(model, usage):
 def _frame_inputs(item, model, work):
     """Validate against the original PTS cache and preserve the request's frame proof."""
     inputs, minimal = prior._build(item, model, work)
-    manifest = Path("frames") / item["chunk_id"] / str(FRAME_COUNTS[model]) / "frames.json"
+    count = item.get("review_frame_count", FRAME_COUNTS[model])
+    manifest = Path("frames") / item["chunk_id"] / str(count) / "frames.json"
     proof = read(work / manifest)
     if (
         proof["source_sha256"] != item["source_sha256"]
         or proof["interval_seconds"] != item["timestamps"]
         or proof["is_complete"] is not True
         or any(proof[key] != value for key, value in minimal.items())
-        or len(set(proof["frame_indices"])) != FRAME_COUNTS[model]
-        or len(set(proof["frame_pts"])) != FRAME_COUNTS[model]
+        or len(set(proof["frame_indices"])) != count
+        or len(set(proof["frame_pts"])) != count
     ):
         raise ValueError("Frame proof does not match verified inputs")
     return inputs, dict(proof, manifest=str(manifest))
@@ -208,9 +211,24 @@ def _frame_inputs(item, model, work):
 def _request_inputs(legacy, item, model):
     instructions = legacy["instructions"] + "\n" + EVIDENCE_PROMPT
     if model == ASTRA:
-        instructions += "\n請獨立判讀這組 12 幀，逐一核對可見的攻防變化。"
+        count = item.get("review_frame_count", FRAME_COUNTS[model])
+        instructions += f"\n請獨立判讀這組 {count} 幀，逐一核對可見的攻防變化。"
     if item["kind"] == "control":
         instructions += "\n" + CENTER_PROMPT
+    if item.get("review_focus") in {"hard_negative", "hard_negative_dense"}:
+        instructions += (
+            "\n若動作看似猛烈但有效回合極短或已結束，說明可見的時間點或扣分原因。"
+            "只有影格可明確核對時，才用 serve_fault、net_error 或 out_of_bounds 標籤"
+            + chr(0xFF1B)
+            + "出球或死球不清楚時，指出限制並沿用同一評分尺度。"
+        )
+    if item.get("review_focus") == "hard_negative_dense":
+        instructions += (
+            "\n首末影格提供整段情境，中間影格密集取自一個短暫動作。"
+            "請用相鄰影格核對主桌的短促揮拍與後續動作，辨別空揮、未完成回球或已落地的球。"
+            "只有相鄰影格能核對漏接時才加 missed_return。"
+            "每一項可見事件須指向實際影格。不能辨認球時可以填不確定。"
+        )
     fmt = legacy["text"]["format"]
     blueprint = fmt["schema"]
     schema = dict(
@@ -218,6 +236,30 @@ def _request_inputs(legacy, item, model):
         properties={**blueprint["properties"], "brief_reason": {"type": "string"}},
         required=[*blueprint["required"], "brief_reason"],
     )
+    if item.get("review_focus") == TRAJECTORY_FOCUS:
+        instructions += (
+            "\n首末兩幀保留場景，中間為高速取樣的原始影格。請核對主桌球體在短暫"
+            "攻防前後的實際位置和觸球結果。只有看清同一顆球及事件前後的軌跡或落點，"
+            "足以確認下網、出台、發球失誤或確實漏接，才選 fault_evidence.kind。"
+            "畫面只有球員收拍、跑動、彎身或白色疑影都應填 null。"
+            "正常致勝球、或不能確認來球在有效範圍的追球，都不當作漏接。"
+            "要確認失誤，必須把兩張能對照球體及結果的高速影格也逐一寫進 evidence_events。"
+            "可辨拍數填 visible_strokes，整段評分仍使用原本 rubric。"
+        )
+        position = {
+            "type": ["integer", "null"],
+            "minimum": 2,
+            "maximum": item["review_frame_count"] - 1,
+        }
+        schema["properties"]["fault_evidence"] = prior.object_schema(
+            {
+                "kind": {"type": ["string", "null"], "enum": [*TRAJECTORY_FAULTS, None]},
+                "before_frame": position,
+                "after_frame": position,
+                "observation": {"type": "string"},
+            }
+        )
+        schema["required"].append("fault_evidence")
     return dict(
         legacy,
         instructions=instructions,
@@ -281,13 +323,17 @@ def _row(item, record):
         source_sha256=item["source_sha256"],
         local_features=item["features_vector"],
         origin=record["origin"],
-        billing_origin="historical" if record["origin"] == "reused" else "v3",
+        billing_origin=(
+            "historical"
+            if record["origin"] == "reused"
+            else ("v3" if record["batch"] == BATCH else record["batch"])
+        ),
         historical_usage=record.get("historical_usage"),
         historical_cost_usd=(
             record["historical_cost_nusd"] / NANO if record["origin"] == "reused" else None
         ),
         brief_reason=label.get("brief_reason", label["evidence_summary"]),
-        review_batch=BATCH,
+        review_batch=record["batch"],
         rubric=RUBRIC,
         review_stage=STAGES[model],
         frame_pts=proof["frame_pts"],
@@ -302,10 +348,19 @@ def _row(item, record):
             "journal_record_id": record["client_request_id"],
             "source_receipt_sha256": record.get("historical_receipt_sha256"),
             "request_sha256": record["request_sha256"],
-            "prompt_version": None if record["origin"] == "reused" else PROMPT_VERSION,
+            "prompt_version": (
+                None
+                if record["origin"] == "reused"
+                else record.get("prompt_version", PROMPT_VERSION)
+            ),
             "token_count_request_id": record.get("token_count_request_id"),
         },
     )
+    if proof.get("dense_review_seconds") is not None:
+        row["dense_review_seconds"] = proof["dense_review_seconds"]
+    if item.get("review_focus") == TRAJECTORY_FOCUS:
+        row["fault_evidence"] = label["fault_evidence"]
+        row["review_pixels"] = proof["review_pixels"]
     if item["kind"] == "control":
         point_position = proof.get("point_frame_position")
         center = _center_evidence(item, label, proof)
@@ -426,7 +481,34 @@ def _reuse(historical, previous_work, item, model, legacy, proof):
     ), None
 
 
-def _finish(record, item):
+def _trajectory_fault(label, proof):
+    fault = label["fault_evidence"]
+    kind = fault["kind"]
+    first, last = fault["before_frame"], fault["after_frame"]
+    if not prior._text(fault["observation"]):
+        raise ValueError("Missing fault observation")
+    if kind is None:
+        if first is not None or last is not None:
+            raise ValueError("An unconfirmed fault cannot claim frame support")
+        return
+    times = proof["frame_source_sec"]
+    citations = {entry["frame"] for entry in label["evidence_events"]}
+    if (
+        kind not in TRAJECTORY_FAULTS
+        or type(first) is not int
+        or type(last) is not int
+        or not 2 <= first < last < len(times)
+        or not {first, last} <= citations
+        or not 0 < times[last - 1] - times[first - 1] <= 0.85
+    ):
+        raise ValueError("Fault requires two valid, nearby event citations")
+    fault["source_seconds"] = [times[first - 1], times[last - 1]]
+    fault["source_pts"] = [proof["frame_pts"][first - 1], proof["frame_pts"][last - 1]]
+    label["rally_type"] = "失誤"
+    label["tags"] = sorted({*label["tags"], kind})
+
+
+def _finish(record, item, *, label_decoder=None):
     if record.get("http_status") is None:
         return dict(record, status="unknown")
     try:
@@ -487,25 +569,30 @@ def _finish(record, item):
         record.update(meter_fault=True, budget_nusd=max(upper, record["reserved_nusd"]))
     if body.get("status") != "completed":
         return dict(record, status="incomplete", error_code="response_not_completed")
-    proof = record["frame_proof"]
     try:
-        label = prior._decode(
-            dict(
-                record,
-                item=item,
-                frame_indices=proof["frame_indices"],
-                frame_source_sec=proof["frame_source_sec"],
-            ),
-            body,
-        )
-        if not prior._text(label.get("brief_reason")):
-            raise ValueError("Missing brief_reason")
+        if label_decoder is not None:
+            label = label_decoder(record, item, body)
+        else:
+            proof = record["frame_proof"]
+            label = prior._decode(
+                dict(
+                    record,
+                    item=item,
+                    frame_indices=proof["frame_indices"],
+                    frame_source_sec=proof["frame_source_sec"],
+                ),
+                body,
+            )
+            if not prior._text(label.get("brief_reason")):
+                raise ValueError("Missing brief_reason")
+            if item.get("review_focus") == TRAJECTORY_FOCUS:
+                _trajectory_fault(label, proof)
     except (AttributeError, KeyError, TypeError, ValueError):
         return dict(record, status="invalid_label", error_code="unusable_label")
     return dict(record, status="completed", label=label)
 
 
-def _totals(records, budget_stop=False):
+def _totals(records, budget_stop=False, *, batch=BATCH, cap=CAP):
     new = [r for r in records if r["origin"] == "new"]
     reused = [r for r in records if r["origin"] == "reused"]
 
@@ -532,9 +619,9 @@ def _totals(records, budget_stop=False):
     unknown_held = sum(r["budget_nusd"] for r in uncertain)
     active_held = sum(r["budget_nusd"] for r in unsettled)
     return {
-        "batch": BATCH,
+        "batch": batch,
         "currency": "USD",
-        "cap_usd": CAP / NANO,
+        "cap_usd": cap / NANO,
         "spent_usd": spent / NANO,
         "held_usd": (upper - spent) / NANO,
         "unknown_count": len(uncertain),
@@ -542,7 +629,7 @@ def _totals(records, budget_stop=False):
         "active_reserved_count": len(unsettled),
         "active_reserved_usd": active_held / NANO,
         "metering_uncertainty_usd": (upper - spent - unknown_held - active_held) / NANO,
-        "remaining_usd": max(0, CAP - upper) / NANO,
+        "remaining_usd": max(0, cap - upper) / NANO,
         "spend_upper_usd": upper / NANO,
         "peak_reserved_usd": max((r.get("total_reserved_nusd", 0) for r in new), default=0) / NANO,
         "by_model": model_usage(new, "usage", "cost_nusd"),
@@ -550,7 +637,7 @@ def _totals(records, budget_stop=False):
         "historical_cost_usd": sum(r["historical_cost_nusd"] for r in reused) / NANO,
         "reused_count": len(reused),
         "meter_fault": any(r.get("meter_fault") for r in new),
-        "budget_stop": budget_stop or upper >= CAP or any(r.get("meter_fault") for r in new),
+        "budget_stop": budget_stop or upper >= cap or any(r.get("meter_fault") for r in new),
         "receipt_statuses": dict(Counter(r["status"] for r in new)),
         "endpoint": ENDPOINT,
         "price_source": PRICE_SOURCE,
@@ -567,33 +654,55 @@ def _load_records(connection):
     return records
 
 
-def usage_summary(work: Path) -> dict:
+def usage_summary(work: Path, *, batch=BATCH, cap=CAP) -> dict:
     """Read only the V3 ledger, including unresolved billing holds."""
     work = Path(work)
     path = work / JOURNAL
     marker = work / BINDING
     if not marker.exists():
-        return _totals([])
+        return _totals([], batch=batch, cap=cap)
     if not path.exists():
         raise RuntimeError("V3 billing ledger is missing")
     expected = read(marker)
     with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as connection:
         connection.execute("BEGIN")
         binding = connection.execute("SELECT data FROM state WHERE key = 'binding'").fetchone()
-        if not binding or json.loads(binding[0]) != expected or expected["batch"] != BATCH:
+        if (
+            not binding
+            or json.loads(binding[0]) != expected
+            or expected["batch"] != batch
+            or expected["cap_nusd"] != cap
+        ):
             raise RuntimeError("Invalid V3 billing ledger binding")
         records = _load_records(connection)
         budget_stop = connection.execute("SELECT 1 FROM state WHERE key = 'budget_stop'").fetchone()
-    if any(record["batch"] != BATCH for record in records):
+    if any(record["batch"] != batch for record in records):
         raise RuntimeError("Invalid V3 billing ledger identity")
-    return _totals(records, bool(budget_stop))
+    return _totals(records, bool(budget_stop), batch=batch, cap=cap)
 
 
 class _Ledger:
-    def __init__(self, work, dataset, items, binding):
+    def __init__(
+        self,
+        work,
+        dataset,
+        items,
+        binding,
+        *,
+        credential_loader=None,
+        credential_ref=KEY_REF,
+        label_decoder=None,
+        row_builder=None,
+    ):
         self.work, self.dataset, self.items = work, dataset, items
         self.path = work / JOURNAL
         marker = work / BINDING
+        self.batch = binding.get("batch", BATCH)
+        self.cap = _uint(binding.get("cap_nusd", CAP))
+        self.credential_loader = credential_loader
+        self.credential_ref = credential_ref
+        self.label_decoder = label_decoder
+        self.row_builder = row_builder or _row
         self.condition = Condition()
         self.active = set()
         self.projected = set()
@@ -655,7 +764,7 @@ class _Ledger:
             for original in list(self.records.values()):
                 record = original
                 if record["status"] == "received":
-                    record = _finish(record, items[record["chunk_id"]])
+                    record = self.finish(record)
                 elif record["status"] == "reserved":
                     record = dict(
                         record, status="unknown", error_code="interrupted_after_reservation"
@@ -665,7 +774,7 @@ class _Ledger:
                 if record["status"] == "completed":
                     self.append(record)
             with self.condition:
-                if self.committed >= CAP or any(
+                if self.committed >= self.cap or any(
                     r.get("meter_fault") for r in self.records.values()
                 ):
                     self.note_budget_stop()
@@ -675,7 +784,7 @@ class _Ledger:
 
     def _validate(self, record):
         if (
-            record["batch"] != BATCH
+            record["batch"] != self.batch
             or record["model"] not in STAGES
             or record["status"]
             not in {
@@ -741,7 +850,7 @@ class _Ledger:
                     record is None
                     or record["status"] != "completed"
                     or _item_key(record) in self.projected
-                    or row != _row(self.items[record["chunk_id"]], record)
+                    or row != self.row_builder(self.items[record["chunk_id"]], record)
                 ):
                     raise RuntimeError("V3 dataset diverged from its completed journal receipts")
                 self.projected.add(_item_key(record))
@@ -750,7 +859,9 @@ class _Ledger:
         key = _item_key(record)
         if key not in self.projected:
             with self.dataset.open("ab") as handle:
-                handle.write(_json(_row(self.items[record["chunk_id"]], record)) + b"\n")
+                handle.write(
+                    _json(self.row_builder(self.items[record["chunk_id"]], record)) + b"\n"
+                )
                 handle.flush()
                 os.fsync(handle.fileno())
             self.projected.add(key)
@@ -790,7 +901,7 @@ class _Ledger:
         if self.fatal or self.provider_stop:
             raise ReviewGap(self.provider_stop or "driver_stopping")
         minimum = (INPUT_PAD + 1) * RATES[model][3] + MAX_OUTPUT[model] * RATES[model][4]
-        if self.budget_stopped or (self.committed + minimum > CAP and not self.active):
+        if self.budget_stopped or (self.committed + minimum > self.cap and not self.active):
             self.note_budget_stop()
             raise BudgetReached
 
@@ -798,7 +909,7 @@ class _Ledger:
         with self.condition:
             wanted = record["reserved_nusd"]
             while (
-                self.committed + wanted > CAP
+                self.committed + wanted > self.cap
                 and self.active
                 and not self.fatal
                 and not self.budget_stopped
@@ -806,7 +917,7 @@ class _Ledger:
             ):
                 self.condition.wait()
             self.check_dispatch(record["model"])
-            if self.committed + wanted > CAP:
+            if self.committed + wanted > self.cap:
                 self.note_budget_stop()
                 raise BudgetReached
             if not self.pending(_item_key(record)):
@@ -820,18 +931,21 @@ class _Ledger:
         with self.key_lock:
             if self.secret is None and not self.key_unavailable:
                 try:
-                    self.secret = read_api_key()
+                    self.secret = (self.credential_loader or read_api_key)()
                 except (OSError, RuntimeError, subprocess.SubprocessError):
                     self.key_unavailable = True
             if self.key_unavailable:
                 raise ReviewGap("preflight_credential_unavailable")
             return self.secret
 
+    def finish(self, record):
+        return _finish(record, self.items[record["chunk_id"]], label_decoder=self.label_decoder)
+
     def settle(self, received):
         with self.condition:
             try:
                 self.put(received)
-                finished = _finish(received, self.items[received["chunk_id"]])
+                finished = self.finish(received)
                 self.put(finished)
                 if finished.get("meter_fault"):
                     self.note_budget_stop()
@@ -866,7 +980,7 @@ def _review_job(ledger, item, model, reason, all_reasons, threshold, history, pr
         model == SOL and item.get("historical_sample") and item.get("designed_v3_sample") is False
     )
     base = {
-        "batch": BATCH,
+        "batch": ledger.batch,
         "chunk_id": item["chunk_id"],
         "model": model,
         "item_sha256": _sha(item),
@@ -887,6 +1001,14 @@ def _review_job(ledger, item, model, reason, all_reasons, threshold, history, pr
         raise ReviewGap(reuse_note or "historical_receipt_missing")
 
     inputs = _request_inputs(legacy, item, model)
+    version = (
+        PROMPT_VERSION + "_" + item["review_focus"] if item.get("review_focus") else PROMPT_VERSION
+    )
+    _submit_review(ledger, item, model, inputs, base, version, reuse_note)
+
+
+def _submit_review(ledger, item, model, inputs, base, prompt_version, reuse_note):
+    job_key = item["chunk_id"], model
     payload = _payload(inputs, model)
     with ledger.condition:
         ledger.check_dispatch(model)
@@ -916,7 +1038,7 @@ def _review_job(ledger, item, model, reason, all_reasons, threshold, history, pr
                     status="reserved",
                     client_request_id=client_id,
                     endpoint=ENDPOINT,
-                    credential_ref=KEY_REF,
+                    credential_ref=ledger.credential_ref,
                     started_utc=now(),
                     reserved_nusd=hold,
                     budget_nusd=hold,
@@ -926,6 +1048,7 @@ def _review_job(ledger, item, model, reason, all_reasons, threshold, history, pr
                     max_output_tokens=MAX_OUTPUT[model],
                     request_sha256=_sha(payload),
                     historical_reuse_check=reuse_note,
+                    prompt_version=prompt_version,
                 )
             )
             cooldown = ""
