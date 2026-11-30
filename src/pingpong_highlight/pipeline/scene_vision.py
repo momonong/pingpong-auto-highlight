@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryFile
 
@@ -12,6 +13,8 @@ import numpy as np
 from pingpong_highlight.pipeline.media import MediaError
 
 WIDTH, HEIGHT, FPS = 256, 144, 4
+MINIMUM_TABLE_CONFIDENCE = 0.65
+TABLE_SAMPLE_RATIOS = (0.08, 0.23, 0.41, 0.65, 0.82)
 COLUMNS = (
     "end_a",
     "end_b",
@@ -238,12 +241,11 @@ def _quad_for_view(image: np.ndarray) -> np.ndarray | None:
     return max(options, key=lambda item: item[0])[1] if options else None
 
 
-def infer_table(source: Path, duration: float) -> np.ndarray:
-    """Admit automatic geometry only when consecutive views share a plausible table."""
+def _table_consensus(source: Path, duration: float) -> tuple[np.ndarray | None, int]:
     import cv2
 
     candidates = []
-    for ratio in (0.08, 0.23, 0.41, 0.65, 0.82):
+    for ratio in TABLE_SAMPLE_RATIOS:
         view = subprocess.run(
             [
                 "ffmpeg",
@@ -287,5 +289,69 @@ def infer_table(source: Path, duration: float) -> np.ndarray:
         if len(matches) >= 3:
             trusted = np.median(np.stack(matches), axis=0)
             corners_to_homography(trusted)
-            return trusted
-    raise MediaError("The V5 table perspective could not be verified on this recording")
+            return trusted, len(matches)
+    return None, 0
+
+
+def infer_table(source: Path, duration: float) -> np.ndarray:
+    """Admit automatic geometry only when consecutive views share a plausible table."""
+    corners, _ = _table_consensus(source, duration)
+    if corners is None:
+        raise MediaError("The V5 table perspective could not be verified on this recording")
+    return corners
+
+
+@dataclass(frozen=True)
+class TableAssessment:
+    corners: np.ndarray | None
+    confidence: float
+    aspect_ratio: float | None
+    axis_stretch: float | None
+    evidence: str
+
+    @property
+    def use_geometry(self) -> bool:
+        return self.corners is not None and self.confidence >= MINIMUM_TABLE_CONFIDENCE
+
+
+def assess_corners(corners: np.ndarray, support: float, evidence: str) -> TableAssessment:
+    try:
+        matrix, _ = corners_to_homography(corners)
+        backward = np.linalg.inv(matrix)
+        pixels = corners * [WIDTH, HEIGHT]
+        edges = np.linalg.norm(pixels - np.roll(pixels, -1, axis=0), axis=1)
+        aspect = float((edges[1] + edges[3]) / (edges[0] + edges[2]))
+        ratios = []
+        for v in (0.2, 0.5, 0.8):
+            ux, uy = project(backward, np.array([0.48, 0.52]), np.full(2, v))
+            vx, vy = project(backward, np.full(2, 0.50), np.array([v - 0.02, v + 0.02]))
+            basis = np.array(
+                [[ux[1] - ux[0], vx[1] - vx[0]], [uy[1] - uy[0], vy[1] - vy[0]]],
+            )
+            scales = np.linalg.svd(basis / [1.525, 2.74], compute_uv=False)
+            ratios.append(float(scales[0] / max(scales[-1], 1e-8)))
+        stretch = max(ratios)
+    except (ValueError, np.linalg.LinAlgError):
+        return TableAssessment(None, 0.0, None, None, "invalid-corners")
+    if not np.isfinite([aspect, stretch, support]).all():
+        return TableAssessment(None, 0.0, None, None, "invalid-corners")
+    if not 0.25 <= aspect <= 4.0:
+        return TableAssessment(corners, 0.0, aspect, stretch, "abnormal-table-aspect")
+    # The two table axes are compared in image pixels per physical metre.
+    # A compressed axis magnifies corner and body localization errors.
+    confidence = max(0.0, min(1.0, support, 6.0 / max(stretch, 1.0)))
+    return TableAssessment(corners, confidence, aspect, stretch, evidence)
+
+
+def assess_table(
+    source: Path, duration: float, *, known_corners: np.ndarray | None = None
+) -> TableAssessment:
+    if known_corners is not None:
+        return assess_corners(known_corners, 1.0, "source-bound")
+    try:
+        corners, support = _table_consensus(source, duration)
+    except (ValueError, subprocess.SubprocessError):
+        corners, support = None, 0
+    if corners is None:
+        return TableAssessment(None, 0.0, None, None, "corner-consensus-unavailable")
+    return assess_corners(corners, support / len(TABLE_SAMPLE_RATIOS), "frame-consensus")

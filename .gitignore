@@ -220,3 +220,5 @@ highlightcraft-data-*.tar.gz
 /staging/chunks/
 /dataset/
 /reports/
+/benchmarks/golden_eval_100_cot.jsonl
+/src/pingpong_highlight/models/v5_1_scene_ranker.npz
