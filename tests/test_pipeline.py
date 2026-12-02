@@ -34,7 +34,9 @@ def _write_impacts(path: Path, duration: float = 8.0, sample_rate: int = 16_000)
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="FFmpeg is required")
-def test_end_to_end_signal_fusion_pipeline(tmp_path: Path) -> None:
+def test_end_to_end_signal_fusion_pipeline(tmp_path: Path, monkeypatch) -> None:
+    # Exercise the audio/motion pipeline as it runs on an installation without a ranker.
+    monkeypatch.setattr(processor_module.scene_runtime, "model_path", lambda _: None)
     audio = tmp_path / "impacts.wav"
     source = tmp_path / "phone.mp4"
     _write_impacts(audio)
