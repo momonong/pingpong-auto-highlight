@@ -106,7 +106,7 @@ def test_source_boundaries_report_the_actual_context() -> None:
 def test_lingering_motion_can_extend_the_tail_without_relabeling_the_rally(
     active_times: tuple[float, ...], expected_end: float
 ) -> None:
-    # Three impact times and the 8 fps sample clock from the A07 blind review.
+    # A07's reviewed first and last peaks, with one intermediate test impact.
     events = [ImpactEvent(time=time, strength=1.0) for time in (2519.664, 2520.144, 2520.624)]
     times = np.arange(2519.0, 2525.0, 0.125)
     motion = MotionFeatures(times, np.where(np.isin(times, active_times), 0.65, 0.0))
