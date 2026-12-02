@@ -10,7 +10,7 @@ android {
         applicationId = "me.momonong.highlightcraft"
         minSdk = 28
         targetSdk = 37
-        versionCode = 9
+        versionCode = 10
         versionName = "0.5.0"
     }
     compileOptions {

@@ -31,6 +31,7 @@ data class CraftJob(
     val videos: List<HighlightVideo> = emptyList(),
     val uploadId: String? = null,
     val driveArchive: CraftDriveArchive? = null,
+    val technical: MatchTechnicalData? = null,
 ) {
     val previewFilename: String? get() = videos.firstOrNull()?.filename
 }
@@ -57,7 +58,72 @@ enum class CraftArchiveStatus(val label: String) {
     val isWorking: Boolean get() = this == Queued || this == Archiving
 }
 
-data class CraftDriveArchive(val status: CraftArchiveStatus, val fileId: String?)
+data class CraftDriveArchive(
+    val status: CraftArchiveStatus,
+    val fileId: String?,
+    val filename: String? = null,
+    val viewUrl: String? = fileId?.takeIf(DRIVE_FILE_ID::matches)?.let(::driveFileUrl),
+)
+
+data class MatchTechnicalData(
+    val algorithm: String? = null,
+    val sourceSeconds: Double? = null,
+    val reelSeconds: Double? = null,
+    val pointCount: Int? = null,
+    val width: Int? = null,
+    val height: Int? = null,
+    val framesPerSecond: Double? = null,
+)
+
+private val DRIVE_FILE_ID = Regex("[A-Za-z0-9_-]{10,128}")
+
+private fun driveFileUrl(id: String) = "https://drive.google.com/file/d/$id/view"
+
+private fun JsonObject.objectField(key: String): JsonObject? =
+    get(key)?.takeIf { it.isJsonObject }?.asJsonObject
+
+private fun JsonObject.stringField(key: String): String? =
+    get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+        ?.takeIf { it.isNotBlank() && it.none(Char::isISOControl) }
+
+private fun JsonObject.nonnegativeNumber(key: String): Double? =
+    get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asDouble
+        ?.takeIf { it.isFinite() && it >= 0 }
+
+private fun JsonObject.nonnegativeInt(key: String): Int? =
+    get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asString?.toIntOrNull()
+        ?.takeIf { it >= 0 }
+
+internal fun parseCraftDriveArchive(archive: JsonObject): CraftDriveArchive? {
+    val status = when (archive.stringField("status")) {
+        "queued" -> CraftArchiveStatus.Queued
+        "archiving" -> CraftArchiveStatus.Archiving
+        "archived" -> CraftArchiveStatus.Archived
+        "failed" -> CraftArchiveStatus.Failed
+        else -> return null
+    }
+    if (status != CraftArchiveStatus.Archived) return CraftDriveArchive(status, null)
+    val id = archive.stringField("drive_file_id")?.takeIf(DRIVE_FILE_ID::matches)
+    val expectedUrl = id?.let(::driveFileUrl)
+    val url = archive.stringField("web_view_link")?.takeIf { it == expectedUrl } ?: expectedUrl
+    return CraftDriveArchive(status, id, archive.stringField("filename")?.take(255), url)
+}
+
+internal fun parseMatchTechnicalData(result: JsonObject): MatchTechnicalData? {
+    val media = result.objectField("media")
+    val summary = result.objectField("summary")
+    val editing = result.objectField("editing")
+    val data = MatchTechnicalData(
+        algorithm = result.stringField("algorithm_version")?.take(128),
+        sourceSeconds = media?.nonnegativeNumber("duration"),
+        reelSeconds = summary?.nonnegativeNumber("reel_duration"),
+        pointCount = summary?.nonnegativeInt("point_count"),
+        width = editing?.nonnegativeInt("width")?.takeIf { it > 0 },
+        height = editing?.nonnegativeInt("height")?.takeIf { it > 0 },
+        framesPerSecond = editing?.nonnegativeNumber("fps")?.takeIf { it > 0 },
+    )
+    return data.takeUnless { it == MatchTechnicalData() }
+}
 
 internal fun readJobPages(count: Int, fetch: (Int) -> CraftApi.JobsPage): CraftApi.JobsPage {
     require(count > 0)
@@ -150,7 +216,8 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                     error = item.text("error"),
                     videos = item.videos(),
                     uploadId = item.text("upload_id")?.takeIf(API_ENTITY_ID::matches),
-                    driveArchive = item.driveArchive(),
+                    driveArchive = item.objectField("drive_archive")?.let(::parseCraftDriveArchive),
+                    technical = item.objectField("result")?.let(::parseMatchTechnicalData),
                 )
             }
             val end = offset + rows.size
@@ -448,18 +515,6 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         }
     }
 
-    private fun JsonObject.driveArchive(): CraftDriveArchive? {
-        val archive = get("drive_archive")?.takeIf { it.isJsonObject }?.asJsonObject ?: return null
-        val status = when (archive.text("status")) {
-            "queued" -> CraftArchiveStatus.Queued
-            "archiving" -> CraftArchiveStatus.Archiving
-            "archived" -> CraftArchiveStatus.Archived
-            "failed" -> CraftArchiveStatus.Failed
-            else -> return null
-        }
-        return CraftDriveArchive(status, archive.text("drive_file_id")?.takeIf(DRIVE_FILE_ID::matches))
-    }
-
     private fun JsonObject.driveImport() = CraftImport(
         id = id("id"),
         filename = text("filename"),
@@ -544,7 +599,6 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
 
     companion object {
         const val DEFAULT_BASE = "https://momonong.me/pingpong"
-        private val DRIVE_FILE_ID = Regex("[A-Za-z0-9_-]{10,128}")
         private const val MAX_CHUNK_SIZE = 4 * 1024 * 1024L
         private const val MAX_JSON_SIZE = 8 * 1024 * 1024L
         private const val MAX_PREVIEW_SIZE = 1024 * 1024 * 1024L
