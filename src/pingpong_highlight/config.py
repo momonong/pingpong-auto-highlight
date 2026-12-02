@@ -8,6 +8,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
+DEFAULT_CLIP_PRE_ROLL_SECONDS = 3.0
+DEFAULT_CLIP_POST_ROLL_SECONDS = 2.7
+
 
 def _env_int(name: str, default: int) -> int:
     value = os.getenv(name)
@@ -63,8 +66,8 @@ class Settings:
     minimum_point_score_ratio: float = 0.87
     max_points: int | None = None
     reel_target_seconds: float = 55.0
-    clip_pre_roll_seconds: float = 1.5
-    clip_post_roll_seconds: float = 1.5
+    clip_pre_roll_seconds: float = DEFAULT_CLIP_PRE_ROLL_SECONDS
+    clip_post_roll_seconds: float = DEFAULT_CLIP_POST_ROLL_SECONDS
     worker_count: int = 1
     bootstrap_admin_username: str = "admin"
     bootstrap_admin_password: str | None = None
@@ -230,8 +233,12 @@ class Settings:
                 "PINGPONG_MAX_HIGHLIGHTS",
             ),
             reel_target_seconds=_env_float("PINGPONG_REEL_TARGET_SECONDS", 55.0),
-            clip_pre_roll_seconds=_env_float("PINGPONG_CLIP_PRE_ROLL_SECONDS", 1.5),
-            clip_post_roll_seconds=_env_float("PINGPONG_CLIP_POST_ROLL_SECONDS", 1.5),
+            clip_pre_roll_seconds=_env_float(
+                "PINGPONG_CLIP_PRE_ROLL_SECONDS", DEFAULT_CLIP_PRE_ROLL_SECONDS
+            ),
+            clip_post_roll_seconds=_env_float(
+                "PINGPONG_CLIP_POST_ROLL_SECONDS", DEFAULT_CLIP_POST_ROLL_SECONDS
+            ),
             worker_count=_env_int("PINGPONG_WORKERS", 1),
             bootstrap_admin_username=(os.getenv("PINGPONG_BOOTSTRAP_ADMIN_USERNAME", "admin")),
             bootstrap_admin_password=(os.getenv("PINGPONG_BOOTSTRAP_ADMIN_PASSWORD") or None),
