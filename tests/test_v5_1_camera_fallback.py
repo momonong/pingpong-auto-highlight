@@ -83,6 +83,8 @@ def test_studio_prefers_accepted_model_asset_path_then_legacy(tmp_path: Path, mo
     installed = tmp_path / "workspace"
     embedded = tmp_path / "wheel" / "v5_1_scene_ranker.npz"
     embedded.parent.mkdir()
+    embedded_v55 = embedded.with_name("v5_5_scene_ranker.npz")
+    monkeypatch.setattr(scene_runtime, "PACKAGE_V55_MODEL", embedded_v55)
     monkeypatch.setattr(scene_runtime, "PACKAGE_MODEL", embedded)
     old = installed / scene_runtime.MODEL_RELATIVE_PATH
     old.parent.mkdir(parents=True)
@@ -93,3 +95,8 @@ def test_studio_prefers_accepted_model_asset_path_then_legacy(tmp_path: Path, mo
     override = installed / scene_runtime.FALLBACK_MODEL_PATH
     override.touch()
     assert scene_runtime.model_path(installed) == override
+    embedded_v55.touch()
+    assert scene_runtime.model_path(installed) == embedded_v55
+    installed_v55 = installed / scene_runtime.V55_MODEL_PATH
+    installed_v55.touch()
+    assert scene_runtime.model_path(installed) == installed_v55

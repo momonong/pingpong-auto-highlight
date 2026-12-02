@@ -1209,12 +1209,18 @@ name = "pingpong-auto-highlight"
 version = "1.8.1"
 source = { editable = "." }
 dependencies = [
+    { name = "av" },
     { name = "fastapi" },
     { name = "gdown" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "opencv-python-headless" },
+    { name = "pillow" },
     { name = "qrcode" },
+    { name = "torch", version = "2.13.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
+    { name = "torch", version = "2.13.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { name = "torchvision", version = "0.28.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
+    { name = "torchvision", version = "0.28.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "uvicorn", extra = ["standard"] },
 ]
 
@@ -1227,14 +1233,8 @@ dev = [
 ]
 vlm = [
     { name = "accelerate" },
-    { name = "av" },
     { name = "hf-xet" },
     { name = "huggingface-hub" },
-    { name = "pillow" },
-    { name = "torch", version = "2.13.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torch", version = "2.13.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
-    { name = "torchvision", version = "0.28.0", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'linux' and sys_platform != 'win32'" },
-    { name = "torchvision", version = "0.28.0+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "transformers" },
 ]
 
@@ -1251,7 +1251,7 @@ train = [
 [package.metadata]
 requires-dist = [
     { name = "accelerate", marker = "extra == 'vlm'", specifier = ">=1.10,<2" },
-    { name = "av", marker = "extra == 'vlm'", specifier = ">=16,<18" },
+    { name = "av", specifier = ">=16,<18" },
     { name = "fastapi", specifier = ">=0.125,<1" },
     { name = "gdown", specifier = ">=6.1,<7" },
     { name = "hf-xet", marker = "extra == 'vlm'", specifier = ">=1.2,<2" },
@@ -1259,15 +1259,15 @@ requires-dist = [
     { name = "huggingface-hub", marker = "extra == 'vlm'", specifier = ">=0.34,<1" },
     { name = "numpy", specifier = ">=2.3,<3" },
     { name = "opencv-python-headless", specifier = ">=4.13,<5" },
-    { name = "pillow", marker = "extra == 'vlm'", specifier = ">=11" },
+    { name = "pillow", specifier = ">=11" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=9,<10" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7,<8" },
     { name = "qrcode", specifier = ">=8.2,<9" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.14,<1" },
-    { name = "torch", marker = "(sys_platform == 'linux' and extra == 'vlm') or (sys_platform == 'win32' and extra == 'vlm')", specifier = ">=2.8", index = "https://download.pytorch.org/whl/cu130" },
-    { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'vlm'", specifier = ">=2.8" },
-    { name = "torchvision", marker = "(sys_platform == 'linux' and extra == 'vlm') or (sys_platform == 'win32' and extra == 'vlm')", specifier = ">=0.23", index = "https://download.pytorch.org/whl/cu130" },
-    { name = "torchvision", marker = "sys_platform != 'linux' and sys_platform != 'win32' and extra == 'vlm'", specifier = ">=0.23" },
+    { name = "torch", marker = "sys_platform != 'linux' and sys_platform != 'win32'", specifier = ">=2.8" },
+    { name = "torch", marker = "sys_platform == 'linux' or sys_platform == 'win32'", specifier = ">=2.8", index = "https://download.pytorch.org/whl/cu130" },
+    { name = "torchvision", marker = "sys_platform != 'linux' and sys_platform != 'win32'", specifier = ">=0.23" },
+    { name = "torchvision", marker = "sys_platform == 'linux' or sys_platform == 'win32'", specifier = ">=0.23", index = "https://download.pytorch.org/whl/cu130" },
     { name = "transformers", marker = "extra == 'vlm'", specifier = "==4.57.6" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.38,<1" },
 ]

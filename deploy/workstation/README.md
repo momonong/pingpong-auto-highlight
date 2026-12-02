@@ -2,13 +2,23 @@
 
 正式入口使用 `https://momonong.me/pingpong/`。HP 的 Caddy 提供登入頁與 API 的反向代理，並直接供應簽署的 Android 更新檔。剪輯電腦執行 FastAPI、FFmpeg 和私人 Drive 歸檔。
 
-在剪輯電腦將已審查的版本放入 `~/.local/share/highlightcraft-studio/releases/` 下的獨立目錄，從該版本執行 `uv sync --locked --no-dev` 後，讓相對符號連結 `current` 指向該目錄。帳號、上傳、剪輯和收據保存在同層的 `workspace/`。首次啟動會建立帳號 `momonong`。初始密碼位於本機私人檔案 `workspace/.admin-password`，登入後可在「帳號安全」更換。
+在剪輯電腦將已審查的版本放入 `~/.local/share/highlightcraft-studio/releases/` 下的獨立目錄。依下節備妥權重並執行 `uv sync --locked --no-dev`，驗證後讓相對符號連結 `current` 指向該目錄。帳號、上傳、剪輯和收據保存在同層的 `workspace/`。首次啟動會建立帳號 `momonong`。初始密碼位於本機私人檔案 `workspace/.admin-password`，登入後可在「帳號安全」更換。
 
-## 部署 V5 剪輯
+## 備妥 Studio 1.8.1 權重
 
-Studio 1.8 在剪輯工作站用 `uv sync --locked --no-dev --group train` 安裝姿態擷取所需的 PyTorch 與 TorchVision。核對服務執行環境可用 CUDA、TorchVision 偵測算子及 FFmpeg NVDEC。1.8.1 的發佈 wheel 包含通過驗收的 V5.1 分類權重，姿態擷取沿用工作區 `data/models` 裡的既有 Keypoint R-CNN 權重。
+在 release checkout 根目錄執行以下命令。指定既有本機權重目錄與 ResNet18 檔案。腳本依清單驗證完整 SHA-256，並把權重放入套件目錄，供原始碼安裝、wheel 建置和 Docker 建置取用。權重留在本機建置環境。
 
-將通過五折驗收的 `v5_scene_ranker.npz` 和對應的 `keypointrcnn_resnet50_fpn_coco-fc266e95.pth` 放入私有 `workspace/models/`。切換前核對兩份檔案的 SHA-256 和檔案權限。啟用後，用一部原片跑完整剪輯，從該工作的 `analysis.json` 驗證 `algorithm_version` 為 `point-reel-v5-scene-cascade`，並核對逐候選的場景欄位及可播放的精華。缺少必要模型或可靠桌面校正時，工作會記錄警告並沿用原候選流程。
+```sh
+python3 scripts/stage_studio_models.py \
+  --models-dir "$local_models_dir" \
+  --resnet18 "$local_resnet18_file"
+```
+
+`--models-dir` 需要 `v5_5_scene_ranker.npz` 和 `keypointrcnn_resnet50_fpn_coco-fc266e95.pth`，如有已驗證的 `v5_1_scene_ranker.npz` 也會一併收錄。ResNet18 權重檔為 `resnet18-f37072fd.pth`。 [發行權重清單](../../src/pingpong_highlight/models/studio_manifest.json)
+
+發布 wheel 時，以已有的 Python 建置依賴快取執行 `uv build --offline --wheel --out-dir "$wheel_dir"`。建置會再次驗證樹內的發行權重並拒絕缺失或不符的檔案。Docker 建置使用同一個檢查，從已備妥權重的 checkout 建置。
+
+標準安裝包含 PyTorch、TorchVision、Pillow 和 PyAV。已鎖定的工作站來源仍使用 CUDA 13.0 wheel。切換前核對服務環境中的 TorchVision 偵測算子和 FFmpeg，GPU 路徑另核對 CUDA 與 NVDEC。用一部原片跑完整剪輯，再從該工作的 `analysis.json` 核對 V5.5 正式模型出處、逐候選分流與可播放的精華。
 
 將本目錄兩個 unit 安裝到使用者的 systemd 設定，執行 daemon-reload 後啟用。應用只監聽 `127.0.0.1:18128`，SSH 使用管理端既有的 `hp-server` 別名，把 HP 的 `127.0.0.1:18127` 轉到這個端點。先從 HP loopback 核對健康端點和匿名存取限制，再啟用 [Caddy 路由](../hp/pingpong.caddy)。此路由會移除外部前綴，應用以 `PINGPONG_ROOT_PATH=/pingpong` 產生網址及 Cookie 路徑。
 

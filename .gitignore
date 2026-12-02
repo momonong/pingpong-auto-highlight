@@ -222,3 +222,7 @@ highlightcraft-data-*.tar.gz
 /reports/
 /benchmarks/golden_eval_100_cot.jsonl
 /src/pingpong_highlight/models/v5_1_scene_ranker.npz
+/src/pingpong_highlight/models/v5_5_scene_ranker.npz
+/src/pingpong_highlight/models/keypointrcnn_resnet50_fpn_coco-fc266e95.pth
+/src/pingpong_highlight/models/resnet18-f37072fd.pth
+/.studio-models-*/

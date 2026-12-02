@@ -24,6 +24,10 @@ class MediaError(RuntimeError):
     pass
 
 
+class SceneInputUnavailable(MediaError):
+    """The recording lacks an observation required by the scene model."""
+
+
 class SelectedReelTooLarge(MediaError):
     pass
 

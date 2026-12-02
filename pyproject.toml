@@ -9,11 +9,15 @@ description = "Local-first, resumable table-tennis point-reel editing"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
+    "av>=16,<18",
     "fastapi>=0.125,<1",
     "gdown>=6.1,<7",
     "numpy>=2.3,<3",
     "opencv-python-headless>=4.13,<5",
+    "Pillow>=11",
     "qrcode>=8.2,<9",
+    "torch>=2.8",
+    "torchvision>=0.23",
     "uvicorn[standard]>=0.38,<1",
 ]
 
@@ -23,10 +27,6 @@ vlm = [
     "accelerate>=1.10,<2",
     "huggingface-hub>=0.34,<1",
     "hf-xet>=1.2,<2",
-    "av>=16,<18",
-    "torch>=2.8",
-    "torchvision>=0.23",
-    "Pillow>=11",
 ]
 dev = [
     "httpx2>=2.9,<3",
@@ -48,7 +48,15 @@ highlightcraft-preannotate = "pingpong_highlight.preannotate:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pingpong_highlight"]
-artifacts = ["/src/pingpong_highlight/models/v5_1_scene_ranker.npz"]
+artifacts = [
+    "/src/pingpong_highlight/models/v5_1_scene_ranker.npz",
+    "/src/pingpong_highlight/models/v5_5_scene_ranker.npz",
+    "/src/pingpong_highlight/models/keypointrcnn_resnet50_fpn_coco-fc266e95.pth",
+    "/src/pingpong_highlight/models/resnet18-f37072fd.pth",
+]
+
+[tool.hatch.build.targets.wheel.hooks.custom]
+path = "scripts/stage_studio_models.py"
 
 [tool.pytest.ini_options]
 addopts = "-q"

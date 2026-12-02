@@ -16,14 +16,18 @@ from pingpong_highlight.pipeline import (
     scene_global,
     scene_pose,
     scene_ranker,
+    scene_v55_ranker,
     scene_vision,
 )
-from pingpong_highlight.pipeline.media import MediaError
+from pingpong_highlight.pipeline.media import MediaError, SceneInputUnavailable
 from pingpong_highlight.pipeline.models import MediaInfo, PointCandidate
 
 MODEL_RELATIVE_PATH = Path("models/v5_scene_ranker.npz")
 FALLBACK_MODEL_PATH = Path("models/v5_1_scene_ranker.npz")
 PACKAGE_MODEL = Path(__file__).resolve().parents[1] / FALLBACK_MODEL_PATH
+V55_MODEL_PATH = Path("models/v5_5_scene_ranker.npz")
+PACKAGE_V55_MODEL = Path(__file__).resolve().parents[1] / V55_MODEL_PATH
+V55_SHA256 = "c1824e696aec64495eab1d44f5381b05367d5644dede8630c0be168238e8d17e"
 
 
 @dataclass(frozen=True)
@@ -32,6 +36,7 @@ class SceneRanking:
     model: str
     route: str
     table: scene_vision.TableAssessment | None
+    details: dict | None = None
 
     def evidence(self):
         result = {"model_version": self.model, "route": self.route}
@@ -42,12 +47,92 @@ class SceneRanking:
                 table_axis_stretch=self.table.axis_stretch,
                 table_evidence=self.table.evidence,
             )
+        if self.details:
+            result.update(self.details)
         return result
 
 
 def model_path(data_dir: Path) -> Path | None:
-    candidates = (data_dir / FALLBACK_MODEL_PATH, PACKAGE_MODEL, data_dir / MODEL_RELATIVE_PATH)
+    candidates = (
+        data_dir / V55_MODEL_PATH,
+        PACKAGE_V55_MODEL,
+        data_dir / FALLBACK_MODEL_PATH,
+        PACKAGE_MODEL,
+        data_dir / MODEL_RELATIVE_PATH,
+    )
     return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+
+def _extractor_weight(data_dir: Path, filename: str) -> Path:
+    override = data_dir / "models" / filename
+    return override if override.is_file() else PACKAGE_V55_MODEL.with_name(filename)
+
+
+def rank_v55(
+    source: Path,
+    media: MediaInfo,
+    candidates: list[PointCandidate],
+    weights: Path,
+    data_dir: Path,
+) -> SceneRanking:
+    """Apply the frozen V5.5 release to measured windows from a Studio job."""
+    if not media.has_audio or media.duration < 5:
+        raise SceneInputUnavailable("V5.5 需要至少五秒且含音軌的原片。")
+    with weights.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != V55_SHA256:
+        raise MediaError("V5.5 排序權重的 SHA-256 與 Studio 發行版本不符。")
+    import torch
+
+    from pingpong_highlight.pipeline import scene_v55_appearance, scene_v55_features
+
+    model = scene_v55_ranker.load(weights)
+    batches = [_feature_spans(candidate, media.duration) for candidate in candidates]
+    spans = [span for batch in batches for span in batch]
+    measured = scene_v55_features.extract(
+        source,
+        media,
+        spans,
+        pose_path=_extractor_weight(data_dir, scene_pose.FILENAME),
+        appearance_path=_extractor_weight(data_dir, scene_v55_appearance.FILENAME),
+        use_cuda=torch.cuda.is_available(),
+    )
+    matrix = np.asarray(
+        [[window[name] for name in model.feature_names] for window in measured.features],
+        dtype=np.float32,
+    )
+    rows = scene_v55_ranker.predict(
+        model, matrix, model.feature_names, measured.core, measured.legacy, measured.route
+    )
+    decisions = scene_ranker.SceneDecisions(
+        probabilities=np.asarray(
+            [[r["scene_probabilities"][name] for name in scene_ranker.CLASSES] for r in rows]
+        ),
+        admitted=np.asarray([r["admitted"] for r in rows]),
+        scene=np.asarray([scene_ranker.CLASSES.index(r["scene"]) for r in rows]),
+        quality=np.asarray([r["score"] for r in rows]),
+        # V5.5 can override the backbone cadence veto. Record that earlier
+        # decision per window without declaring it the final rejection cause.
+        cadence_filtered=np.zeros(len(rows), dtype=bool),
+    )
+    details = {
+        "weights_sha256": digest,
+        "input_schema": model.input_schema,
+        "variant": model.variant,
+        "feature_count": len(model.feature_names),
+        "calibration": measured.calibration,
+        "windows": [
+            {"start_sec": float(start), "end_sec": float(end), **row}
+            for (start, end), row in zip(spans, rows, strict=True)
+        ],
+    }
+    return SceneRanking(
+        _ranked(candidates, batches, decisions),
+        model.version,
+        measured.route,
+        measured.table,
+        details,
+    )
 
 
 def _feature_spans(candidate: PointCandidate, duration: float):

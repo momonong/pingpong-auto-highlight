@@ -8,11 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from pingpong_highlight.config import Settings
-from pingpong_highlight.pipeline import scene_pose, scene_ranker, scene_runtime
+from pingpong_highlight.pipeline import scene_pose, scene_ranker, scene_runtime, scene_v55_ranker
 from pingpong_highlight.pipeline.audio import analyze_audio
 from pingpong_highlight.pipeline.detect import DetectionConfig, detect_points
 from pingpong_highlight.pipeline.media import (
     MediaError,
+    SceneInputUnavailable,
     build_point_reel,
     export_clip,
     probe_media,
@@ -63,6 +64,15 @@ class HighlightProcessor:
 
         def scene_candidates(candidates):
             nonlocal scene_result
+            if scene_weights.name == scene_runtime.V55_MODEL_PATH.name:
+                try:
+                    scene_result = scene_runtime.rank_v55(
+                        source, media, candidates, scene_weights, self.settings.data_dir
+                    )
+                except SceneInputUnavailable as exc:
+                    warnings.append(f"V5.5 缺少原片觀測，已使用音訊與動態候選。{exc}")
+                    return candidates
+                return scene_result.candidates
             try:
                 model = scene_ranker.load(scene_weights)
                 if "pose_weights" in model:
@@ -94,10 +104,10 @@ class HighlightProcessor:
             rank_candidates=scene_candidates if scene_weights is not None else None,
         )
         scene_used = scene_result is not None
-        camera_fallback_model = (
-            scene_used and scene_result.model == scene_ranker.FALLBACK_MODEL_VERSION
-        )
-        cascade_version = "v5.1" if camera_fallback_model else "v5"
+        cascade_version = {
+            scene_ranker.FALLBACK_MODEL_VERSION: "v5.1",
+            scene_v55_ranker.MODEL_VERSION: "v5.5",
+        }.get(scene_result.model if scene_used else None, "v5")
         points = detection.points
         counted_decisions = Counter(candidate.selection for candidate in detection.candidates)
         selection_counts = {

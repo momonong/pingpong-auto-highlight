@@ -1,0 +1,5 @@
+{
+  "v5_5_scene_ranker.npz": "c1824e696aec64495eab1d44f5381b05367d5644dede8630c0be168238e8d17e",
+  "keypointrcnn_resnet50_fpn_coco-fc266e95.pth": "fc266e953d2b302cdcbb9ae66f71f6b0d4649928bf02dc573961e361e4918926",
+  "resnet18-f37072fd.pth": "f37072fd47e89c5e827621c5baffa7500819f7896bbacec160b1a16c560e07ec"
+}
