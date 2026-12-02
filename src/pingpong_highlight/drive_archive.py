@@ -24,6 +24,13 @@ DRIVE_ID = re.compile(r"[A-Za-z0-9_-]{5,160}")
 CHANGED_DESTINATION = "The configured Drive destination is unavailable or has changed"
 
 
+def drive_archive_filename(upload: UploadRecord) -> str:
+    basename = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", upload.filename)
+    suffix = upload.path.suffix.lower()
+    stem = Path(basename).stem[:68].strip(". ") or "video"
+    return f"{stem} [{upload.id}]{suffix}"
+
+
 class DriveArchiveError(RuntimeError):
     pass
 
@@ -51,7 +58,7 @@ class RcloneDriveArchiver:
             raise DriveArchiveError("The original does not belong to the Drive workspace owner")
         self._check_remote_config()
         local = self._source_path(upload)
-        name = self._archive_name(upload)
+        name = drive_archive_filename(upload)
 
         folder_id = self._check_private_destination(stop)
         checksums = self._checksums(local, stop)
@@ -133,13 +140,6 @@ class RcloneDriveArchiver:
         except OSError:
             pass
         raise DriveArchiveError("The completed local original is unavailable")
-
-    @staticmethod
-    def _archive_name(upload: UploadRecord) -> str:
-        basename = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "_", upload.filename)
-        suffix = upload.path.suffix.lower()
-        stem = Path(basename).stem[:68].strip(". ") or "video"
-        return f"{stem} [{upload.id}]{suffix}"
 
     def _target(self, path: str) -> str:
         return f"{self.settings.drive_archive_remote}:{path}"

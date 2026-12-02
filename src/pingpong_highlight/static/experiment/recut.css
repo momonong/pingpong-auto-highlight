@@ -1,0 +1,50 @@
+.recut-layout {
+  display: grid;
+  /* Two comparison players share the wide column. The reel takes the remaining third. */
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 16px;
+}
+.recut-layout .review-heading { min-height: 64px; gap: 12px; flex-wrap: wrap; }
+.recut-sample-picker { display: flex; flex-wrap: wrap; gap: 4px; }
+.recut-sample-picker button {
+  min-width: 43px;
+  min-height: 44px;
+  padding: 4px 8px;
+  font-size: .89rem;
+  font-variant-numeric: tabular-nums;
+}
+.recut-sample-picker button[aria-pressed="true"] {
+  background: var(--warning);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+.recut-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.recut-pair article + article { border-inline-start: 1px solid var(--line); }
+.recut-version { padding: 8px 12px; border-top: 1px solid var(--line); }
+.recut-version h3 { font-size: 1rem; }
+.recut-version p { color: var(--muted); font-size: .89rem; font-variant-numeric: tabular-nums; }
+.recut-layout video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #18241e;
+}
+.recut-difference { padding: 12px; color: var(--muted); font-size: .89rem; font-variant-numeric: tabular-nums; }
+.recut-media-retry { color: var(--error); }
+.recut-jump {
+  min-height: 44px;
+  margin: 6px 0 6px 3px;
+  color: var(--accent-ink);
+}
+
+@media (max-width: 860px) {
+  .recut-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 600px) {
+  .recut-pair { grid-template-columns: minmax(0, 1fr); }
+  .recut-pair article + article { border-inline-start: 0; }
+  .recut-sample-picker { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: 100%; }
+  .recut-sample-picker button { min-width: 44px; }
+}

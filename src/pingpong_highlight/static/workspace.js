@@ -71,8 +71,9 @@ function applyLibraryFilter() {
     let groupVisible = false;
     for (const card of list.children) {
       total += 1;
-      const failed = card.classList.contains("failed");
-      const ready = list === elements.jobList && card.classList.contains("completed");
+      const workflow = card.dataset.workflowState;
+      const failed = workflow === "failed" || card.classList.contains("failed");
+      const ready = workflow === "ready";
       card.hidden = !(libraryFilter === "all" ||
         (libraryFilter === "failed" && failed) ||
         (libraryFilter === "ready" && ready) ||

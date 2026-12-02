@@ -126,6 +126,7 @@ def test_owner_archive_failure_and_retry_are_independent_of_processing(tmp_path:
             lambda item: item is not None and item["status"] == "failed",
         )
         assert pending["drive_file_id"] is None
+        assert "web_view_link" not in pending and "filename" not in pending
         local_job = wait_until(
             lambda: client.get(f"/api/jobs/{job_id}").json(),
             lambda job: job["status"] == "completed",
@@ -152,6 +153,12 @@ def test_owner_archive_failure_and_retry_are_independent_of_processing(tmp_path:
             lambda item: item["status"] == "archived",
         )
         assert receipt["drive_file_id"] == "verified_archive_fixture_184"
+        assert receipt["filename"] == f"original [{location.rsplit('/', 1)[-1]}].mp4"
+        assert receipt["web_view_link"] == "https://drive.google.com/file/d/verified_archive_fixture_184/view"
+        login(client, "admin")
+        assert client.get(location).json()["drive_archive"] is None
+        assert client.get(f"/api/jobs/{job_id}").json()["drive_archive"] is None
+        login(client, "owner-account")
         assert receipt["attempts"] == 2
         assert receipt == next(
             job["drive_archive"]
