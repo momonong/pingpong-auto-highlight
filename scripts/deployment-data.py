@@ -142,7 +142,7 @@ def inventory(root, source_root):
                   'tables': {t: c.execute('select count(*) from "' + t + '"').fetchone()[0]
                              for t in tables}}
         if p.name == 'state.sqlite3':
-            known = {'users', 'sessions', 'uploads', 'jobs', 'drive_imports',
+            known = {'users', 'sessions', 'uploads', 'jobs', 'drive_imports', 'drive_archives',
                      'annotations', 'cleanup_queue'}
             if set(tables) - known:
                 incompatible.append('unknown state tables:' + ','.join(sorted(set(tables) - known)))

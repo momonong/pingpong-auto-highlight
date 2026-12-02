@@ -338,32 +338,43 @@ import kotlinx.coroutines.CancellationException
         }
     }
     val current = file
-    if (current == null || failed) {
-        Box(Modifier.fillMaxWidth(widthFraction).aspectRatio(16f / 9f).background(MaterialTheme.colorScheme.surfaceContainer)
-            .padding(12.dp), contentAlignment = Alignment.Center) {
-            Text(info, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        }
-    } else {
-        key(current) {
-            AndroidView(factory = { context ->
-                VideoView(context).apply {
-                    val controller = MediaController(context)
-                    setMediaController(controller)
-                    controller.setAnchorView(this)
-                    setVideoPath(current.absolutePath)
-                    setOnPreparedListener {
-                        seekTo(position)
-                        if (resumePlaying && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) start()
+    PlaybackFrame(widthFraction) {
+        if (current == null || failed) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer).padding(12.dp),
+                contentAlignment = Alignment.Center) {
+                Text(info, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
+        } else {
+            key(current) {
+                AndroidView(factory = { context ->
+                    VideoView(context).apply {
+                        val controller = MediaController(context)
+                        setMediaController(controller)
+                        controller.setAnchorView(this)
+                        setVideoPath(current.absolutePath)
+                        setOnPreparedListener {
+                            seekTo(position)
+                            if (resumePlaying && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) start()
+                        }
+                        setOnErrorListener { _, _, _ ->
+                            info = "此裝置無法解碼這支影片。可從工作區下載成品。"
+                            failed = true
+                            true
+                        }
+                        player = this
                     }
-                    setOnErrorListener { _, _, _ ->
-                        info = "此裝置無法解碼這支影片。可從工作區下載成品。"
-                        failed = true
-                        true
-                    }
-                    player = this
-                }
-            }, modifier = Modifier.fillMaxWidth(widthFraction).aspectRatio(16f / 9f).background(Color.Black))
+                }, modifier = Modifier.fillMaxSize().background(Color.Black))
+            }
         }
+    }
+}
+
+@Composable internal fun PlaybackFrame(widthFraction: Float, content: @Composable BoxScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+        val aspectRatio = 16f / 9f
+        val frameWidth = minOf(maxWidth * widthFraction, maxHeight * aspectRatio)
+        Box(Modifier.width(frameWidth).aspectRatio(aspectRatio)
+            .semantics { contentDescription = "影片畫面" }, content = content)
     }
 }

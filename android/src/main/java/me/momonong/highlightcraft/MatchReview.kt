@@ -140,13 +140,15 @@ internal fun ReviewPlayer(
         } else {
             val first = film.highlights.firstOrNull()
             if (first != null) {
-                BoxWithConstraints(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                    Box(Modifier.fillMaxWidth(widthFraction).heightIn(max = maxHeight).aspectRatio(16f / 9f)
-                        .background(MaterialTheme.colorScheme.surfaceContainer), contentAlignment = Alignment.Center) {
-                        Button(onClick = { play(first) }, modifier = Modifier.heightIn(min = 48.dp)) {
-                            Glyph(Mark.Play, size = 16.dp)
-                            Spacer(Modifier.width(8.dp))
-                            Text("播放${first.label}")
+                Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                    PlaybackFrame(widthFraction) {
+                        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer),
+                            contentAlignment = Alignment.Center) {
+                            Button(onClick = { play(first) }, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Glyph(Mark.Play, size = 16.dp)
+                                Spacer(Modifier.width(8.dp))
+                                Text("播放${first.label}")
+                            }
                         }
                     }
                 }

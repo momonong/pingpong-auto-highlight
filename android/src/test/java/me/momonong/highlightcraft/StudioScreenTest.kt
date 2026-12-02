@@ -127,6 +127,28 @@ class StudioScreenTest {
         assertEquals(listOf(reel.filename), saved)
     }
 
+    @Test @Config(qualifiers="zh-rTW-w390dp-h680dp-mdpi")
+    fun compactPlayerFitsBetweenItsControlsAndMatchDetails() = ui {
+        val reel = HighlightVideo("best_points_reel.mp4", HighlightKind.Reel)
+        val match = reviewed.copy(highlights = listOf(reel))
+        setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, 1.5f)) {
+                CraftTheme { StudioApp(state.copy(films = listOf(match)), null, StudioActions(
+                    preview = { _, _, _ -> kotlinx.coroutines.awaitCancellation() },
+                )) }
+            }
+        }
+        onNodeWithText("比賽精華").performClick()
+        onNodeWithText(match.title).performClick()
+        onNodeWithText("播放整場精華").performClick()
+        val controls = onNodeWithText("關閉播放器").fetchSemanticsNode().boundsInRoot
+        val frame = onNodeWithContentDescription("影片畫面").fetchSemanticsNode().boundsInRoot
+        val detail = onNodeWithText(match.title).fetchSemanticsNode().boundsInRoot
+        assertTrue(frame.width > 0 && frame.height > 0)
+        assertTrue(controls.bottom < frame.top && frame.bottom < detail.top)
+        capture("compact-player-controls-fit")
+    }
+
     @Test fun aPointOnlyResultCanBeSharedAndAFailedPreparationCanBeRetried() = ui {
         val point = HighlightVideo("clip_01.mp4", HighlightKind.Point, 1)
         val match = reviewed.copy(highlights = listOf(point))
