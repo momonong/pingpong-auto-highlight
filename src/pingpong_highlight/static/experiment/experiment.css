@@ -32,6 +32,7 @@
   margin-bottom: 5px;
 }
 .experiment-heading p { color: var(--muted); }
+.experiment-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 #playReel { min-height: 44px; padding-inline: 16px; }
 .play-glyph {
   flex: none;

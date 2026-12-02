@@ -35,10 +35,13 @@
           <h1 id="experimentTitle" data-i18n="experiment.pageTitle">V3 桌球實驗回看</h1>
           <p data-i18n="experiment.lead">看整支集錦，再對照高分、淘汰與漏抓片段的判定依據。</p>
         </div>
-        <button id="playReel" type="button" class="primary" hidden>
-          <span class="play-glyph" aria-hidden="true"></span>
-          <span data-i18n="experiment.playReel">播放 V3 集錦</span>
-        </button>
+        <div class="experiment-actions">
+          <a class="button experiment-back" href="__HC_ROOT_PATH__/experiment/recut" data-i18n="recut.title">原剪與重剪對照</a>
+          <button id="playReel" type="button" class="primary" hidden>
+            <span class="play-glyph" aria-hidden="true"></span>
+            <span data-i18n="experiment.playReel">播放 V3 集錦</span>
+          </button>
+        </div>
       </div>
 
       <section id="reviewState" class="review-state" aria-labelledby="reviewStateTitle">

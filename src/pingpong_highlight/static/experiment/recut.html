@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#f5f6f2" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="hc-root-path" content="__HC_ROOT_PATH__" />
+    <title data-i18n="recut.documentTitle">HighlightCraft — 原剪與重剪對照</title>
+    <link rel="icon" href="__HC_ROOT_PATH__/static/brand.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/styles.css?v=1.8.1" />
+    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/experiment/experiment.css?v=1.8.1" />
+    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/experiment/recut.css?v=1.8.1" />
+    <script src="__HC_ROOT_PATH__/static/paths.js"></script>
+    <script src="__HC_ROOT_PATH__/static/i18n.js?v=1.8.1"></script>
+    <script src="__HC_ROOT_PATH__/static/experiment/recut.js?v=1.8.1" defer></script>
+  </head>
+  <body>
+    <header class="topbar experiment-bar">
+      <a class="brand" href="__HC_ROOT_PATH__/" aria-label="HighlightCraft 首頁" data-i18n-aria-label="brand.home">
+        <img class="brand-mark" src="__HC_ROOT_PATH__/static/brand.svg" width="34" height="34" alt="" />
+        <b>HighlightCraft</b>
+      </a>
+      <div class="topbar-actions">
+        <a class="button experiment-back" href="__HC_ROOT_PATH__/experiment" data-i18n="experiment.nav">實驗回看</a>
+        <button id="languageToggle" class="language-switch" type="button" role="switch" aria-checked="false" aria-label="中文介面">
+          <span class="language-option language-option-zh" lang="zh-Hant">中</span>
+          <span class="language-option language-option-en" lang="en">EN</span>
+        </button>
+      </div>
+    </header>
+    <main class="experiment recut-page">
+      <div class="experiment-heading">
+        <div>
+          <h1 data-i18n="recut.title">原剪與重剪對照</h1>
+          <p data-i18n="recut.lead">逐段核對原片剪點與前後動作。所有影片皆以原速播放。</p>
+        </div>
+      </div>
+
+      <section id="recutState" class="review-state" aria-labelledby="recutStateTitle">
+        <h2 id="recutStateTitle" aria-live="polite" data-i18n="experiment.loading">正在讀取實驗資料…</h2>
+        <div class="state-actions">
+          <a id="recutSignIn" class="button primary" href="__HC_ROOT_PATH__/?next=experiment-recut" data-i18n="experiment.signIn" hidden>前往工作區登入</a>
+          <button id="recutRetry" type="button" data-i18n="experiment.retry" hidden>重新讀取</button>
+        </div>
+      </section>
+
+      <div id="recutContent" class="recut-layout" hidden>
+        <section class="review-panel recut-comparison" aria-labelledby="comparisonTitle">
+          <div class="review-heading">
+            <h2 id="comparisonTitle" data-i18n="recut.samples">片段對照</h2>
+            <div id="recutSamples" class="recut-sample-picker" role="group" data-i18n-aria-label="recut.samples"></div>
+          </div>
+          <div class="recut-pair">
+            <article>
+              <div class="recut-version">
+                <h3 id="originalTitle" data-i18n="recut.original">原剪</h3>
+                <p id="originalTime"></p>
+              </div>
+              <video id="originalVideo" controls controlslist="nodownload noremoteplayback noplaybackrate" disablepictureinpicture preload="metadata" playsinline aria-labelledby="originalTitle" aria-describedby="originalTime"></video>
+              <button class="text-button recut-media-retry" id="originalVideoRetry" type="button" data-i18n="recut.mediaRetry" hidden>影片讀取失敗，重試</button>
+            </article>
+            <article>
+              <div class="recut-version">
+                <h3 id="recutTitle" data-i18n="recut.recut">重剪</h3>
+                <p id="recutTime"></p>
+              </div>
+              <video id="recutVideo" controls controlslist="nodownload noremoteplayback noplaybackrate" disablepictureinpicture preload="metadata" playsinline aria-labelledby="recutTitle" aria-describedby="recutTime"></video>
+              <button class="text-button recut-media-retry" id="recutVideoRetry" type="button" data-i18n="recut.mediaRetry" hidden>影片讀取失敗，重試</button>
+            </article>
+          </div>
+          <p id="recutDifference" class="recut-difference" role="status"></p>
+        </section>
+
+        <section class="review-panel recut-reel" aria-labelledby="recutReelTitle">
+          <div class="review-heading">
+            <h2 id="recutReelTitle" data-i18n="recut.reel">原速重剪集錦</h2>
+            <span class="duration" id="recutDuration"></span>
+          </div>
+          <button id="jumpToRecut" class="text-button recut-jump" type="button"></button>
+          <video id="recutReel" controls controlslist="nodownload noremoteplayback noplaybackrate" disablepictureinpicture preload="metadata" playsinline aria-labelledby="recutReelTitle"></video>
+          <button class="text-button recut-media-retry" id="recutReelRetry" type="button" data-i18n="recut.mediaRetry" hidden>影片讀取失敗，重試</button>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

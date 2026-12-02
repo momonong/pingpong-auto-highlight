@@ -58,6 +58,148 @@ async function shareOrSave(button) {
   }
 }
 
+function candidateTimestamp(value) {
+  if (!Number.isFinite(value) || value < 0) return t("candidate.unknown");
+  const ms = Math.round(value * 1000);
+  return `${Math.floor(ms / 60000)}:${(ms % 60000 / 1000).toFixed(3).padStart(6, "0")}`;
+}
+
+function candidateRange(start, end) {
+  return Number.isFinite(start) && Number.isFinite(end) && start >= 0 && end > start
+    ? `${candidateTimestamp(start)}–${candidateTimestamp(end)}`
+    : t("candidate.unknown");
+}
+
+function renderCandidateReview(result, jobId) {
+  const points = Array.isArray(result.points) ? result.points : [];
+  const candidates = Array.isArray(result.candidates) && result.candidates.length ? result.candidates : points;
+  if (!candidates.length) return "";
+  const files = Array.isArray(result.files) ? result.files : [];
+  const pointFiles = new Map(files.flatMap((file) => {
+    const match = /^(?:(?:point|highlight)_(\d+)_rank_\d+|clip_(\d+))\.mp4$/i.exec(file.name);
+    return match ? [[Number(match[1] || match[2]), file]] : [];
+  }));
+  const rallyKey = (point) => Number.isFinite(point.rally_start) && Number.isFinite(point.rally_end)
+    ? `${Math.round(point.rally_start * 1000)}:${Math.round(point.rally_end * 1000)}`
+    : null;
+  const byRally = new Map();
+  const byPoint = new Map();
+  points.forEach((point, index) => {
+    const entry = { point, file: pointFiles.get(index + 1) };
+    const key = rallyKey(point);
+    if (key !== null) byRally.set(key, entry);
+    byPoint.set(point, entry);
+  });
+  const seconds = (value) => Number.isFinite(value) && value >= 0
+    ? t("candidate.seconds", { value: value.toFixed(3) })
+    : t("candidate.unknown");
+  const rowData = candidates.map((candidate, index) => {
+    const matched = byPoint.get(candidate) ||
+      (candidate.selection == null || candidate.selection === "selected" ? byRally.get(rallyKey(candidate)) : null);
+    const point = matched?.point;
+    const rawStart = point?.clip_start ?? point?.start;
+    const rawEnd = point?.clip_end ?? point?.end;
+    const rallyStart = candidate.rally_start ?? point?.rally_start;
+    const rallyEnd = candidate.rally_end ?? point?.rally_end;
+    const cut = candidateRange(rawStart, rawEnd);
+    const rally = candidateRange(rallyStart, rallyEnd);
+    const params = {
+      before: seconds(point?.pre_context_seconds),
+      after: seconds(point?.post_context_seconds),
+    };
+    const file = matched?.file;
+    const sourceRange = Number.isFinite(rawStart) && Number.isFinite(rawEnd) && rawStart >= 0 && rawEnd > rawStart;
+    const rallyRange = Number.isFinite(rallyStart) && Number.isFinite(rallyEnd) && rallyStart >= 0 && rallyEnd > rallyStart;
+    const url = file?.url || ((sourceRange || rallyRange) ? `/api/jobs/${encodeURIComponent(jobId)}/source` : null);
+    return {
+      label: t("candidate.entry", { number: index + 1 }),
+      cut, rally, padding: t("candidate.paddingValues", params),
+      url: url ? fileAccessUrl(url) : "",
+      from: file ? null : sourceRange ? rawStart : rallyRange ? rallyStart : null,
+      to: file ? null : sourceRange ? rawEnd : rallyRange ? rallyEnd : null,
+      sourceOnly: !file && !sourceRange && rallyRange,
+    };
+  });
+  return `<details class="candidate-review">
+    <summary>${t("candidate.heading", { count: candidates.length })}</summary>
+    <div class="candidate-body">
+      <ul class="candidate-list" aria-label="${t("candidate.select")}">${rowData.map((entry, index) =>
+        `<li><button type="button" data-candidate-pick="${index}" aria-pressed="false">
+          <strong>${entry.label}</strong>
+          <span><small>${t("candidate.sourceRange")}</small>${entry.cut}</span>
+          <span><small>${t("candidate.rallyRange")}</small>${entry.rally}</span>
+          <span><small>${t("candidate.padding")}</small>${entry.padding}</span>
+        </button></li>`).join("")}</ul>
+      <dl class="candidate-facts">
+        <div><dt>${t("candidate.sourceRange")}</dt><dd data-candidate-cut></dd></div>
+        <div><dt>${t("candidate.rallyRange")}</dt><dd data-candidate-rally></dd></div>
+        <div><dt>${t("candidate.padding")}</dt><dd data-candidate-padding></dd></div>
+      </dl>
+      <p class="candidate-note" data-candidate-note hidden>${t("candidate.noCut")}</p>
+      <button type="button" class="candidate-play secondary" hidden>${t("candidate.open")}</button>
+      <video controls preload="metadata" playsinline hidden></video>
+      <p class="candidate-note" data-candidate-error role="status" hidden>${t("candidate.videoError")}</p>
+      <template data-candidate-data>${escapeHtml(JSON.stringify(rowData))}</template>
+    </div>
+  </details>`;
+}
+
+function bindCandidateReview(job) {
+  const panel = job.querySelector(".candidate-review");
+  if (!panel) return;
+  const data = JSON.parse(panel.querySelector("[data-candidate-data]").content.textContent);
+  const list = panel.querySelector(".candidate-list");
+  const note = panel.querySelector("[data-candidate-note]");
+  const error = panel.querySelector("[data-candidate-error]");
+  const video = panel.querySelector("video");
+  const play = panel.querySelector(".candidate-play");
+  let selected;
+  const stop = () => {
+    if (video.hasAttribute("src")) {
+      video.pause();
+      video.removeAttribute("src");
+      video.load();
+    }
+    video.hidden = true;
+    error.hidden = true;
+  };
+  const select = (button) => {
+    stop();
+    selected = data[Number(button.dataset.candidatePick)];
+    list.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+    button.setAttribute("aria-pressed", "true");
+    for (const key of ["cut", "rally", "padding"]) {
+      panel.querySelector(`[data-candidate-${key}]`).textContent = selected[key];
+    }
+    note.hidden = !selected.sourceOnly;
+    play.hidden = !selected.url;
+    video.setAttribute("aria-label", selected.label);
+  };
+  list.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-candidate-pick]");
+    if (button) select(button);
+  });
+  panel.addEventListener("toggle", () => { if (!panel.open) stop(); });
+  play.addEventListener("click", () => {
+    error.hidden = true;
+    video.hidden = false;
+    job.querySelector(".result-panel video")?.pause();
+    if (video.getAttribute("src") !== selected.url || video.error) video.src = selected.url;
+    if (video.readyState >= 1 && selected.from !== null) video.currentTime = selected.from;
+    video.play().catch((failure) => {
+      if (failure.name !== "AbortError") error.hidden = false;
+    });
+  });
+  video.addEventListener("loadedmetadata", () => {
+    if (selected.from !== null) video.currentTime = selected.from;
+  });
+  video.addEventListener("timeupdate", () => {
+    if (selected.to !== null && video.currentTime >= selected.to && !video.paused) video.pause();
+  });
+  video.addEventListener("error", () => { if (video.hasAttribute("src")) error.hidden = false; });
+  select(list.querySelector("button"));
+}
+
 function renderResultPanel(result, jobId, sourceName) {
   const files = Array.isArray(result?.files) ? result.files : [];
   const reel = files.find((file) => file.kind === "reel");
@@ -183,7 +325,58 @@ function renderDriveArchive(job) {
     : "";
   const error = archive.status === "failed" && archive.error
     ? `<span class="job-archive-error">${escapeHtml(archive.error)}</span>` : "";
-  return `<div class="job-archive" data-state="${archive.status}"><span>${t(driveArchiveStatus[archive.status])}</span>${retry}${error}<span class="archive-feedback" role="status" hidden></span></div>`;
+  const receipt = archive.status === "archived" &&
+    /^https:\/\/drive\.google\.com\/file\/d\/[A-Za-z0-9_-]{5,160}\/view$/.test(archive.web_view_link) &&
+    archive.filename
+    ? `<span class="job-archive-receipt"><span>${escapeHtml(archive.filename)}</span>
+        <a href="${escapeHtml(archive.web_view_link)}" target="_blank" rel="noopener noreferrer">${t("desktop.archiveLink")}</a></span>`
+    : "";
+  return `<div class="job-archive" data-state="${archive.status}">
+    <span>${t(driveArchiveStatus[archive.status])}</span>${retry}${error}${receipt}
+    <span class="archive-feedback" role="status" hidden></span>
+  </div>`;
+}
+
+function workflowState(job, hasPreview, pointCount) {
+  const archive = job.drive_archive?.status;
+  let current = "queued";
+  let failure = false;
+  let skipPreview = false;
+  if (job.status === "failed") {
+    current = job.stage === "editing-point-reel" ? "preview" : "failed";
+    failure = true;
+  } else if (job.status === "processing") {
+    current = ["editing-point-reel", "completed"].includes(job.stage) ? "preview" : "editing";
+  } else if (job.status === "completed") {
+    skipPreview = !hasPreview && pointCount === 0;
+    failure = !hasPreview && !skipPreview;
+    if (failure) current = "preview";
+    else if (!archive || archive === "archived") current = "done";
+    else {
+      current = "archive";
+      failure = archive === "failed";
+    }
+  }
+  return { current, failure, skipPreview };
+}
+
+function renderJobWorkflow(job, phase) {
+  const steps = ["queued", "editing", "preview"];
+  if (job.drive_archive) steps.push("archive");
+  steps.push("done");
+  const activeIndex = steps.indexOf(phase.current);
+  return `<ol class="job-workflow" aria-label="${t("workflow.label")}">${steps.map((step, index) => {
+    const state = index === activeIndex ? (phase.failure ? "failed" : "current")
+      : index < activeIndex ? "complete" : "pending";
+    const label = step === "preview" && phase.skipPreview ? "workflow.skipped"
+      : step === "preview" && state === "failed" ? "workflow.previewFailed"
+      : `workflow.${step}`;
+    return `<li data-state="${state}"${index === activeIndex ? ' aria-current="step"' : ""}>
+      ${state === "complete" && !(step === "preview" && phase.skipPreview)
+        ? `<span class="sr-only">${t("workflow.doneMarker")} </span>` : ""}
+      ${t(label)}
+    </li>`;
+  }).join("")}</ol>`;
 }
 
 async function retryDriveArchive(button) {
@@ -192,13 +385,18 @@ async function retryDriveArchive(button) {
   button.disabled = true;
   message.hidden = true;
   try {
-    await apiFetch(`/api/uploads/${encodeURIComponent(button.dataset.retryDriveArchive)}/drive-archive/retry`, {
+    const response = await apiFetch(`/api/uploads/${encodeURIComponent(button.dataset.retryDriveArchive)}/drive-archive/retry`, {
       method: "POST",
     });
+    const archive = await response.json();
     if (!sessionIsCurrent(generation)) return;
-    setText(message, "desktop.archiveQueued");
-    message.hidden = false;
+    const key = driveArchiveStatus[archive.status];
+    if (key) {
+      setText(message, key);
+      message.hidden = false;
+    }
     await loadActivity();
+    if (button.isConnected) button.disabled = false;
   } catch (error) {
     if (!(await handleAuthorizationError(error, generation)) && sessionIsCurrent(generation)) {
       setText(message, "desktop.archiveRetryError");
@@ -213,22 +411,22 @@ function renderJob(job, { admin = false } = {}) {
   const result = job.result;
   const filename = result?.source_name || job.source_name || job.filename || t("video.fallbackName", { id: String(job.upload_id || job.id).slice(0, 8) });
   const progress = Math.round((Number(job.progress) || 0) * 100);
-  const statusText =
-    job.status === "completed"
-      ? t("job.statusComplete")
-      : job.status === "failed"
-        ? t("job.statusFailed")
-        : job.status === "processing"
-          ? t("job.statusProcessing")
-          : t("job.statusQueued");
   const summary = result?.summary || {};
   const rawPointCount = Number(summary?.point_count ?? summary?.highlight_count ?? 0);
   const pointCount = Number.isFinite(rawPointCount) ? Math.max(0, Math.round(rawPointCount)) : 0;
-  const details = job.error
-    ? escapeHtml(job.error)
-    : result
-      ? pointCount ? "" : t("job.summaryNoPoints")
-      : "";
+  const hasPreview = Array.isArray(result?.files) && result.files.some((file) => file.kind === "reel");
+  const phase = workflowState(admin ? { ...job, drive_archive: null } : job, hasPreview, pointCount);
+  const statusText = phase.current === "archive"
+    ? t(phase.failure ? "desktop.archiveFailed" : job.drive_archive.status === "queued"
+      ? "desktop.archiveQueued" : "workflow.archiving")
+    : phase.failure
+      ? t(job.status !== "failed" ? "workflow.previewFailed" : "job.statusFailed")
+      : t({ done: "job.statusComplete", queued: "job.statusQueued", editing: "job.statusProcessing",
+        preview: "workflow.preview" }[phase.current]);
+  const statusClass = phase.failure ? "failed" : phase.current === "done" ? "completed"
+    : phase.current === "queued" ? "queued" : "processing";
+  const details = job.error || (phase.current === "preview" && phase.failure ? result?.warnings?.join(" · ") : "")
+    || (result && !pointCount ? t("job.summaryNoPoints") : "");
   const stats = result
     ? `<div class="job-stats"><span>${t(pointCount === 1 ? "job.statPoints.one" : "job.statPoints.other", { count: `<b>${pointCount}</b>` })}</span>${summary.reel_duration ? `<span>${t("job.statReel", { duration: `<b>${formatDuration(summary.reel_duration)}</b>` })}</span>` : ""}<span>${t("job.statSource", { duration: `<b>${formatDuration(result.media?.duration)}</b>` })}</span></div>`
     : "";
@@ -237,14 +435,17 @@ function renderJob(job, { admin = false } = {}) {
     ? `<div class="result-actions review-actions"><button class="text-button" type="button" data-annotation-launch data-job-id="${escapeHtml(jobId)}" data-source-name="${escapeHtml(filename)}">${t("annotation.open")}</button><a href="${HC.url(`/static/review/index.html?job=${encodeURIComponent(jobId)}`)}">${t("annotation.assistedReview")}</a></div>`
     : "";
   const resultPanel = result ? renderResultPanel(result, jobId, filename) : "";
+  const candidateReview = result && !admin ? renderCandidateReview(result, jobId) : "";
+  const workflow = admin ? "" : renderJobWorkflow(job, phase);
   const progressBar =
     job.status === "processing" || job.status === "queued"
       ? `<div class="job-progress-meta"><span>${escapeHtml(jobStage(job))}</span><b>${progress}%</b></div><div class="job-progress"><span style="width:${progress}%"></span></div>`
       : "";
-  return `<article class="job ${escapeHtml(job.status)}" data-job-id="${escapeHtml(jobId)}">
-    <div class="job-title"><strong title="${escapeHtml(filename)}">${escapeHtml(filename)}</strong><span class="status ${escapeHtml(job.status)}">${statusText}</span></div>
-    <div class="job-facts">${details ? `<p class="job-detail">${details}</p>` : ""}${progressBar}${stats}${archive}</div>
+  return `<article class="job ${escapeHtml(job.status)}" data-job-id="${escapeHtml(jobId)}" data-workflow-state="${phase.failure ? "failed" : phase.current === "done" ? "ready" : "active"}">
+    <div class="job-title"><strong title="${escapeHtml(filename)}">${escapeHtml(filename)}</strong><span class="status ${statusClass}">${statusText}</span></div>
+    <div class="job-facts">${workflow}${details ? `<p class="job-detail">${escapeHtml(details)}</p>` : ""}${progressBar}${stats}<div class="job-archive-slot" hidden>${archive}</div></div>
     ${resultPanel}
+    ${candidateReview}
     <div class="job-tools">
       ${review}
       ${job.status === "failed" ? `<button type="button" data-job-action="retry" data-job-id="${escapeHtml(jobId)}">${t("job.retry")}</button>` : ""}
@@ -256,7 +457,11 @@ function renderJob(job, { admin = false } = {}) {
 function createJobElement(job) {
   const template = document.createElement("template");
   template.innerHTML = renderJob(job).trim();
-  return template.content.firstElementChild;
+  const element = template.content.firstElementChild;
+  const archiveSlot = element.querySelector(".job-archive-slot");
+  archiveSlot.hidden = !archiveSlot.firstElementChild;
+  bindCandidateReview(element);
+  return element;
 }
 
 function hydrateResultPanel(panel) {
@@ -330,8 +535,23 @@ function renderJobs(jobs) {
     let node = existingNodes.get(jobId);
     if (!node || jobRenderSignatures.get(jobId) !== signature) {
       const replacement = createJobElement(job);
-      if (node) node.replaceWith(replacement);
-      node = replacement;
+      const previous = jobRenderSignatures.get(jobId);
+      if (node && previous) {
+        const [language, admin, oldJob] = JSON.parse(previous);
+        if (language === i18n.language && admin === isAdmin() &&
+            JSON.stringify({ ...oldJob, drive_archive: null }) === JSON.stringify({ ...job, drive_archive: null })) {
+          // Polling Drive must not restart a video the owner is already reviewing.
+          node.dataset.workflowState = replacement.dataset.workflowState;
+          for (const selector of [".status", ".job-workflow", ".job-archive-slot"]) {
+            node.querySelector(selector).replaceWith(replacement.querySelector(selector));
+          }
+        } else {
+          node.replaceWith(replacement);
+          node = replacement;
+        }
+      } else {
+        node = replacement;
+      }
       jobRenderSignatures.set(jobId, signature);
     }
 
