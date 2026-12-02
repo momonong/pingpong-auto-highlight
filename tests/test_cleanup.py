@@ -5,8 +5,8 @@ import os
 import shutil
 from pathlib import Path
 
+import httpx2
 import pytest
-from fastapi.testclient import TestClient
 
 from pingpong_highlight.auth import hash_password
 from pingpong_highlight.cleanup import FilesystemCleanup
@@ -353,11 +353,28 @@ def test_lifespan_drains_cleanup_before_starting_job_workers(
     pending.write_bytes(b"pending")
     database.enqueue_cleanup([(pending, "file")])
 
-    def assert_cleanup_finished(_manager) -> None:
+    app = create_app(settings)
+    start_workers = app.state.jobs.start
+    started = False
+
+    def start_after_cleanup() -> None:
+        nonlocal started
         assert not pending.exists()
+        assert database.list_cleanup_records() == []
+        start_workers()
+        started = True
 
-    monkeypatch.setattr("pingpong_highlight.jobs.JobManager.start", assert_cleanup_finished)
-    with TestClient(create_app(settings)) as client:
-        assert client.get("/api/health").status_code == 200
+    monkeypatch.setattr(app.state.jobs, "start", start_after_cleanup)
 
+    async def exercise_lifespan() -> None:
+        async with (
+            app.router.lifespan_context(app),
+            httpx2.AsyncClient(
+                transport=httpx2.ASGITransport(app=app), base_url="http://testserver"
+            ) as client,
+        ):
+            assert started
+            assert (await client.get("/api/health")).status_code == 200
+
+    asyncio.run(exercise_lifespan())
     assert database.list_cleanup_records() == []

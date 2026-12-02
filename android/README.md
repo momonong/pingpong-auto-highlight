@@ -6,7 +6,7 @@
 
 按「儲存影片」會開啟 Android 的檔案選擇器，可把同一支 MP4 存到手機的「下載」或其他資料夾。想要系統剪好的整場版本，可以直接點「分享整場精華」或「儲存整場精華」。
 
-展開 Pixel Fold 後，左側選場次，右側預覽和挑球。已勾選的球會保留。舊場次可從精華清單底端「載入更早的比賽」找回。尚未完成剪輯的比賽與 Drive 歸檔進度都在「影片庫」。
+展開 Pixel Fold 並選定場次後，左側播放，右側則可在精華和技術資料之間切換。已勾選的球隨佈局保留。舊場次可從精華清單底端「載入更早的比賽」找回。尚未完成剪輯的比賽與 Drive 歸檔進度都在「影片庫」。
 
 ![摺疊手機展開後，右側已選兩個要分享的單球片段。畫面使用測試資料。](design/highlight-sharing-unfolded.png)
 
@@ -18,7 +18,7 @@
 
 **手動備援。** 若還沒連上剪輯工作區，或該工作區尚未啟用歸檔，可把手機暫存原片交給 Google Drive App。在 Drive 核對帳號、目的資料夾及上傳結果。使用 pCloud 可從設定切換登入方式，既有 pCloud 帳號和手機待傳紀錄可續用。
 
-**摺疊手機。** 外螢幕從清單進入詳情，展開後可同時查看影片清單和選中的影片。Jetpack WindowManager 回報水平分隔折線時，詳情與清單分列上下兩側。
+**摺疊手機。** 外螢幕採單欄，播放區位於精華清單上方。展開後可調整播放器寬度、間距與文字大小。切換尺寸或旋轉時保留所選比賽、逐球選擇與播放位置。水平分隔折線出現時，播放和操作分列上下兩側。
 
 ## 建置與驗證
 
@@ -36,14 +36,14 @@
 
 ## 安裝檔與應用程式更新
 
-按首頁的「更新」或設定的「應用程式更新」。App 直接查詢 `https://momonong.me/pingpong/static/mobile/latest.json`，無須登入工作區或 Google Drive。新版須由使用者確認下載，App 會核對檔案大小、SHA-256、套件名稱、版本及安裝中的簽章。驗證後由 Android 確認安裝，首次可能要允許 HighlightCraft 安裝更新。
+按首頁的「更新」或設定的「應用程式更新」。App 直接查詢 `https://momonong.me/pingpong/static/mobile/latest.json`，無須登入工作區或 Google Drive。新版須由使用者確認下載，App 會核對檔案大小、SHA-256、套件名稱、版本及安裝中的簽章。驗證後由 Android 確認安裝。首次允許 HighlightCraft 安裝更新後，App 會接續到系統安裝確認。從較早的 APK 開始更新時，可能要回到 App 再按一次「安裝更新」。
 
-維護者提高版本與 `versionCode` 後，使用同一把 HighlightCraft 專用金鑰簽署 APK。簽章資料保存在專案外。由專案根目錄執行：
+維護者提高 `versionCode` 後，使用同一把 HighlightCraft 專用金鑰簽署 APK。簽章資料保存在專案外。由專案根目錄執行：
 
 ```sh
 python3 android/package_release.py path/to/signed.apk path/to/output --build-tools "$ANDROID_HOME/build-tools/37.0.0"
 ```
 
-先把版本化 APK 放到官方站點的 `/pingpong/static/mobile/`，再切換 `latest.json`。發行檔案和影片工作區的資料分別管理。
+先把版本化 APK 放到官方站點的 `/pingpong/static/mobile/`，再切換 `latest.json`。0.5.0 首發版使用 code 9，本次保留 0.5.0 顯示名稱並使用 code 10。發行檔案和影片工作區的資料分別管理。
 
 介面使用原生 Jetpack Compose 與系統字型。保留既有 HighlightCraft 圖示，以進度條和色調標示操作焦點，並讓原片歸檔與剪輯狀態分別對應工作區回報。

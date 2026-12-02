@@ -2,11 +2,11 @@
 
 [Android 手機版](android/README.md) 可從相簿分享球賽原片、追蹤工作區的 Google Drive 歸檔和剪輯、播放成品。從「比賽精華」可逐球試看，勾選單球或整場精華，以 MP4 分享給球友。摺疊手機展開後可並排查看影片清單和詳情，首頁或設定可檢查應用程式更新。
 
-**1.7.0 桌面工作區與 Android 0.5.0** 使用同一個帳號。可以從 Pixel 相簿分享，或在桌面批次選取比賽錄影。上傳完成後，工作區會開始剪輯。已連接 Google Drive 的擁有者也會收到獨立的原片歸檔狀態。只有核對雲端檔案後才會顯示已歸檔，固定位置為「我的雲端硬碟 → HighlightCraft → 原始影片」。在 Pixel 勾選同一場的好球，就能按比賽順序合成一支 MP4，分享給球友或儲存到手機。桌面版可播放、下載精華，或逐回合複核標記。[開啟桌面工作區](https://momonong.me/pingpong/) · [設定私人 Drive 歸檔](docs/drive-original-archive.md)
+**桌面工作區與 Android 0.5.0** 使用同一個帳號。可以從 Pixel 相簿分享，或在桌面批次選取比賽錄影。上傳完成後，工作區會開始剪輯。已連接 Google Drive 的擁有者也會收到獨立的原片歸檔狀態。只有核對雲端檔案後才會顯示已歸檔，固定位置為「我的雲端硬碟 → HighlightCraft → 原始影片」。在 Pixel 勾選同一場的好球，就能按比賽順序合成一支 MP4，分享給球友或儲存到手機。桌面版可播放、下載精華，或逐回合複核標記。[開啟桌面工作區](https://momonong.me/pingpong/) · [設定私人 Drive 歸檔](docs/drive-original-archive.md)
 
 桌面「實驗回看」可播放原速精華，並對照入選、淘汰、漏抓與歷史高分的剪點及評分。登入實驗擁有者帳號後可見該批實片與訓練資料進度。[開啟實驗回看](https://momonong.me/pingpong/experiment)
 
-Git/source 研究材料版本為 **1.8.0**。沿用 1.4.2 收錄的[E0 研究材料入口](docs/research/2026-10-27-e0-materials/README.md)。內容提供去識別的 E0 研究模板：抽樣規格、盲化空表、匯入契約、controller／tool／budget／MCP 契約與三條明標為 synthetic 的走讀。本次 E0 的原片、人工 labels、來源對照與執行 receipts 留在本機，不隨 Git 公開；空表與合成走讀不代表已完成模型執行或選球品質驗證。
+Git/source 研究材料版本為 **1.8.1**。沿用 1.4.2 收錄的[E0 研究材料入口](docs/research/2026-10-27-e0-materials/README.md)。內容提供去識別的 E0 研究模板：抽樣規格、盲化空表、匯入契約、controller／tool／budget／MCP 契約與三條明標為 synthetic 的走讀。本次 E0 的原片、人工 labels、來源對照與執行 receipts 留在本機，不隨 Git 公開；空表與合成走讀不代表已完成模型執行或選球品質驗證。
 
 固定回合剪輯與已接受決策的套用流程見[剪輯實驗](docs/rally-edit-experiment.md)。提供單播放器試看、獨立回饋保存、固定素材比較與可重跑的合輯預覽；不修改精彩排名。
 
@@ -60,7 +60,7 @@ Qwen 選用依賴、固定模型 revision、下載限制、8 秒 smoke、評估�
 ## 成品形式
 
 - 每支影片只收錄分數至少達到該片最佳候選 87% 的得分；球數可以不同，不再為了湊滿 6 球而回填。
-- 每一分預設在實際回合前後各保留 1.5 秒脈絡。
+- 每一分預設在偵測到的活動區間前保留 3.0 秒、後保留 2.7 秒，提供發球準備及收拍脈絡。原尾點附近若仍有連續動態，最多再延長 0.5 秒。實際可保留時間受原片首尾及相鄰入選回合限制。
 - 選片預算控制在 55 秒內；若沒有辨識到可用的得分候選，就只保留分析報告。
 - 預設保留原片的寬高比例、方向與畫面內容。
 - 相鄰得分直接剪接，保留桌球回合俐落、清楚的節奏。
@@ -312,7 +312,7 @@ docker compose -f compose.yaml -f compose.deploy.yaml up -d --wait
 
 ## 在 4090／其他 NVIDIA 電腦使用已發佈 image
 
-本節保留歷史 image 參照 `docker.io/momonong/pingpong-auto-highlight:1.4.0`，包含個人帳號、資料歸屬、Google Drive 匯入與中英介面。`compose.release.yaml` 是 pull-only 設定，預設 image 仍為 1.4.0；source 研究材料版本與 image 版本分開。本輪未 build/push 新 Docker image，未查核 registry 現況，不能假定 `1.8.0` image 可 pull。部署時以發佈流程驗證的 `data/published-image.txt` digest 為準，並另核 registry 中的實際可用版本。RTX 5090 Laptop 與 RTX 4090 Desktop 都使用同一個 `linux/amd64` image；image 不包含 NVIDIA driver，啟動時由主機的 NVIDIA Container Toolkit 提供 NVDEC／NVENC 所需元件，因此不要建立 `5090` 或 `4090` 專用 tag。
+本節保留歷史 image 參照 `docker.io/momonong/pingpong-auto-highlight:1.4.0`，包含個人帳號、資料歸屬、Google Drive 匯入與中英介面。`compose.release.yaml` 是 pull-only 設定，預設 image 仍為 1.4.0；source 研究材料版本與 image 版本分開。本輪未 build/push 新 Docker image，未查核 registry 現況，不能假定 `1.8.1` image 可 pull。部署時以發佈流程驗證的 `data/published-image.txt` digest 為準，並另核 registry 中的實際可用版本。RTX 5090 Laptop 與 RTX 4090 Desktop 都使用同一個 `linux/amd64` image；image 不包含 NVIDIA driver，啟動時由主機的 NVIDIA Container Toolkit 提供 NVDEC／NVENC 所需元件，因此不要建立 `5090` 或 `4090` 專用 tag。
 
 逐球素材庫、跨影片集錦與 pCloud 封存目前保存在 `codex/preserve-local-20260907` 分支，未包含在 1.4.0。曾使用該開發分支的資料目錄，請先依部署手冊的相容性說明處理；首次試用 1.4.0 建議使用獨立資料目錄。
 
@@ -496,10 +496,10 @@ flowchart LR
 | `PINGPONG_MIN_POINT_SCORE_RATIO` | 0.87 | 候選至少需達到同片最佳分數的比例；目前是 heuristic 的暫定值，不是機率 |
 | `PINGPONG_MAX_POINTS` | 0 | 選用的球數安全上限；`0` 表示不限制 |
 | `PINGPONG_REEL_TARGET_SECONDS` | 55 | 單支集錦的選片秒數預算（保留舊變數名稱） |
-| `PINGPONG_CLIP_PRE_ROLL_SECONDS` | 1.5 | 每球在實際回合前保留的秒數 |
-| `PINGPONG_CLIP_POST_ROLL_SECONDS` | 1.5 | 每球在實際回合後保留的秒數 |
+| `PINGPONG_CLIP_PRE_ROLL_SECONDS` | 3.0 | 偵測活動區間前的預設保留秒數 |
+| `PINGPONG_CLIP_POST_ROLL_SECONDS` | 2.7 | 偵測活動區間後的基本保留秒數 |
 
-選球順序是先套精彩度門檻，再依分數由高到低放入 55 秒預算；不會為了達到最低球數而回填。舊的 `PINGPONG_MAX_HIGHLIGHTS` 仍可作為 `PINGPONG_MAX_POINTS` 的備援值。若既有 `.env` 寫了 `PINGPONG_MAX_POINTS=6`，它會繼續作為明確的安全上限；改成 `0` 才是新版預設的不限制球數。
+選球順序是先套精彩度門檻，再依分數由高到低放入 55 秒預算，以原片可用時間和相鄰片段的實際剪點計算；不會為了達到最低球數而回填。舊的 `PINGPONG_MAX_HIGHLIGHTS` 仍可作為 `PINGPONG_MAX_POINTS` 的備援值。若既有 `.env` 明確設定球數上限或剪輯保留秒數，處理新影片時仍會讀取該設定。
 
 相對門檻可適應不同球館、收音與鏡位造成的分數尺度差異，但只要偵測到候選，就一定會保留該片最高分的一球。要可靠判斷「整支影片都不夠精彩」並輸出零球，仍需先補齊明確的負向標記，再把 heuristic 分數換成校準過的模型機率。
 

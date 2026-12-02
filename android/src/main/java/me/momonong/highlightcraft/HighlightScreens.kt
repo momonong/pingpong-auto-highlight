@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -111,28 +112,22 @@ internal data class HighlightExportAction(
 }
 
 @Composable internal fun HighlightMatch(
-    film: Film, back: (() -> Unit)?, play: (HighlightVideo) -> Unit,
-    chosen: List<String>, choose: (List<String>) -> Unit, export: HighlightExportAction,
+    film: Film, play: (HighlightVideo) -> Unit, chosen: List<String>,
+    choose: (List<String>) -> Unit, export: HighlightExportAction, spacing: Dp, reelPlaybackAction: Boolean,
 ) {
     val reel = film.highlights.firstOrNull { it.kind == HighlightKind.Reel }
     val points = film.highlights.filter { it.kind == HighlightKind.Point }
     val selected = points.filter { it.filename in chosen }.map { it.filename }
     val busy = export.progress != null
     Column(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (back != null) item {
-                TextButton(onClick = back) { Glyph(Mark.Back, size = 16.dp); Spacer(Modifier.width(6.dp)); Text("返回比賽精華") }
-            }
-            item {
-                Text(film.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = spacing, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(spacing / 2)) {
             if (reel != null) item {
-                Button(onClick = { play(reel) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                if (reelPlaybackAction) Button(onClick = { play(reel) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Glyph(Mark.Play, size = 16.dp); Spacer(Modifier.width(8.dp)); Text("播放整場精華")
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = { export.start(listOf(reel.filename), HighlightDestination.Share) }, enabled = !busy) {
                         Text("分享整場精華")
                     }
@@ -198,7 +193,7 @@ internal data class HighlightExportAction(
     }
 }
 
-private fun clockTime(seconds: Double): String {
+internal fun clockTime(seconds: Double): String {
     val total = seconds.toLong()
     return "${total / 60}:${(total % 60).toString().padStart(2, '0')}"
 }

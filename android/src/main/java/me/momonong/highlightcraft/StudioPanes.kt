@@ -158,20 +158,9 @@ import kotlinx.coroutines.CancellationException
             Button(onClick=perform, enabled=state.pendingSubmit == null && !state.connecting,
                 modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) { Text(label) }
         }
-        film.archive?.let { archive ->
+        if (film.source == Source.Job && state.workspaceSession != null) {
             HorizontalDivider(color = c.outlineVariant)
-            SectionTitle("Google Drive 原片")
-            Text(archive.status.label, color = if (archive.status == CraftArchiveStatus.Failed) c.error else c.onSurface)
-            Subtext("目的地為工作區連接的 Google Drive 資料夾。")
-            val uploadId = film.archiveUploadId
-            if (archive.status == CraftArchiveStatus.Failed && uploadId != null) {
-                OutlinedButton(onClick = { act.retryArchive(uploadId) }, enabled = state.retryingArchive == null,
-                    modifier = Modifier.heightIn(min = 48.dp)) { Text("重試歸檔") }
-            }
-            if (archive.status == CraftArchiveStatus.Archived) archive.fileId?.let { fileId ->
-                TextButton(onClick = { act.openArchive(fileId) },
-                    modifier = Modifier.heightIn(min = 48.dp)) { Text("在 Drive 查看原片") }
-            }
+            ArchiveDetail(film, state, act)
         }
         if (film.driveOriginal != null && state.canManuallySaveToDrive) {
             OutlinedButton(onClick = { act.saveToDrive(listOf(film.key)) },
@@ -189,7 +178,7 @@ import kotlinx.coroutines.CancellationException
         dismissButton={TextButton(onClick={ remove=false }) { Text("取消") }})
 }
 
-@Composable internal fun SettingsPane(state: StudioState, act: StudioActions) {
+@Composable internal fun SettingsPane(state: StudioState, act: StudioActions, openUpdate: () -> Unit) {
     var address by rememberSaveable(state.address) { mutableStateOf(state.address) }
     var useWorkspace by rememberSaveable { mutableStateOf(state.cloudChallenge == null) }
     var username by rememberSaveable(useWorkspace) { mutableStateOf("") }
@@ -234,7 +223,7 @@ import kotlinx.coroutines.CancellationException
                     state.pendingSubmit==null && !state.importing && state.retryingArchive == null) { Text("登出") }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            UpdateSection()
+            UpdateTrigger(compact = false, open = openUpdate)
             Spacer(Modifier.height(12.dp))
         }
     }
@@ -287,24 +276,59 @@ import kotlinx.coroutines.CancellationException
 }
 
 @Composable internal fun Playback(film: Film, video: HighlightVideo?,
-    prepare: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> File,
-    release: () -> Unit, close: () -> Unit) {
-    var file by remember(film.key, video) { mutableStateOf<File?>(null) }
-    var info by remember(film.key, video) { mutableStateOf("正在準備影片…") }
-    var player by remember { mutableStateOf<VideoView?>(null) }
-    var position by rememberSaveable(film.key, video?.filename) { mutableIntStateOf(0) }
-    LaunchedEffect(film.key, video) {
+    prepare: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> File, release: () -> Unit, close: () -> Unit) {
+    Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(modifier = Modifier.padding(12.dp).widthIn(max = 860.dp), shape = RoundedCornerShape(12.dp)) {
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(listOfNotNull(video?.label, film.title).joinToString(" · "), maxLines = 2,
+                    overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
+                BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                    Box(Modifier.heightIn(max = (maxHeight - 110.dp).coerceAtLeast(80.dp))) {
+                        PlaybackSurface(film, video, prepare, release)
+                    }
+                }
+                TextButton(onClick = close, modifier = Modifier.align(Alignment.End)) { Text("關閉播放器") }
+            }
+        }
+    }
+}
+
+@Composable internal fun PlaybackSurface(
+    film: Film, video: HighlightVideo?,
+    prepare: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> File, release: () -> Unit,
+    widthFraction: Float = 1f,
+) {
+    val name = video?.filename
+    var file by remember(film.key, name) { mutableStateOf<File?>(null) }
+    var info by remember(film.key, name) { mutableStateOf("正在準備影片…") }
+    var failed by remember(film.key, name) { mutableStateOf(false) }
+    var player by remember(film.key, name) { mutableStateOf<VideoView?>(null) }
+    var position by rememberSaveable(film.key, name) { mutableIntStateOf(0) }
+    var resumePlaying by rememberSaveable(film.key, name) { mutableStateOf(true) }
+    val prepareCurrent by rememberUpdatedState(prepare)
+    LaunchedEffect(film.key, name) {
         try {
-            file = prepare(film, video) { count, total -> info = "正在下載剪輯  ${byteLabel(count)}" + (total?.let { " / ${byteLabel(it)}" } ?: "") }
-        } catch (e: CancellationException) { throw e }
-        catch (e: Exception) { info = e.message ?: "無法準備影片。" }
+            file = prepareCurrent(film, video) { count, total ->
+                info = "正在下載剪輯  ${byteLabel(count)}" + (total?.let { " / ${byteLabel(it)}" } ?: "")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            info = e.message ?: "無法準備影片。"
+            failed = true
+        }
     }
     val activity = LocalActivity.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val releaseCurrent by rememberUpdatedState(release)
-    DisposableEffect(lifecycle, film.key, video?.filename) {
+    DisposableEffect(lifecycle, film.key, name) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE) player?.let { position = it.currentPosition.coerceAtLeast(0) }
+            if (event == Lifecycle.Event.ON_PAUSE && !failed) player?.let {
+                position = it.currentPosition.coerceAtLeast(0)
+                resumePlaying = it.isPlaying
+                if (it.isPlaying) it.pause()
+            }
+            if (event == Lifecycle.Event.ON_RESUME && resumePlaying && !failed) player?.start()
         }
         lifecycle.addObserver(observer)
         onDispose {
@@ -313,26 +337,33 @@ import kotlinx.coroutines.CancellationException
             if (film.source == Source.Job && activity?.isChangingConfigurations != true) releaseCurrent()
         }
     }
-    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
-        Surface(modifier=Modifier.padding(12.dp).widthIn(max=860.dp), shape=RoundedCornerShape(12.dp)) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement=Arrangement.spacedBy(10.dp)) {
-                Text(listOfNotNull(video?.label, film.title).joinToString(" · "), maxLines=2,
-                    overflow=TextOverflow.Ellipsis,style=MaterialTheme.typography.titleMedium)
-                val current = file
-                if (current==null) Subtext(info) else {
-                    AndroidView(factory={ context -> VideoView(context).apply {
-                        val controller=MediaController(context)
-                        setMediaController(controller); controller.setAnchorView(this)
-                        setVideoPath(current.absolutePath)
-                        setOnPreparedListener { seekTo(position); start() }
-                        setOnErrorListener { _,_,_ -> info="此裝置無法解碼這支影片。可從工作區下載成品。"; true }
-                        player=this
-                    } },modifier=Modifier.fillMaxWidth().aspectRatio(16f/9f).background(Color.Black))
-                    if (info.startsWith("此裝置")) Subtext(info)
+    val current = file
+    if (current == null || failed) {
+        Box(Modifier.fillMaxWidth(widthFraction).aspectRatio(16f / 9f).background(MaterialTheme.colorScheme.surfaceContainer)
+            .padding(12.dp), contentAlignment = Alignment.Center) {
+            Text(info, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        }
+    } else {
+        key(current) {
+            AndroidView(factory = { context ->
+                VideoView(context).apply {
+                    val controller = MediaController(context)
+                    setMediaController(controller)
+                    controller.setAnchorView(this)
+                    setVideoPath(current.absolutePath)
+                    setOnPreparedListener {
+                        seekTo(position)
+                        if (resumePlaying && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) start()
+                    }
+                    setOnErrorListener { _, _, _ ->
+                        info = "此裝置無法解碼這支影片。可從工作區下載成品。"
+                        failed = true
+                        true
+                    }
+                    player = this
                 }
-                TextButton(onClick=close,modifier=Modifier.align(Alignment.End)) { Text("關閉播放器") }
-            }
+            }, modifier = Modifier.fillMaxWidth(widthFraction).aspectRatio(16f / 9f).background(Color.Black))
         }
     }
 }

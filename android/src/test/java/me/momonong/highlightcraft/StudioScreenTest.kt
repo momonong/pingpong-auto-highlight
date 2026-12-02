@@ -1,6 +1,9 @@
 package me.momonong.highlightcraft
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
+import androidx.lifecycle.SavedStateHandle
 import android.content.ComponentName
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
@@ -55,9 +58,10 @@ class StudioScreenTest {
         val reel = HighlightVideo("best_points_reel.mp4", HighlightKind.Reel)
         val points = (1..3).map { n -> HighlightVideo("point_00${n}_rank_02.mp4", HighlightKind.Point,
             n, n * 20.0, n * 20.0 + 7) }
-        val match = reviewed.copy(highlights = listOf(reel) + points)
+        val match = reviewed.copy(highlights = listOf(reel) + points, technical = MatchTechnicalData(sourceSeconds = 92.0))
         var wide by mutableStateOf(false)
         var played: String? = null
+        var playbackRequests = 0
         var shared = emptyList<String>()
         var saved = emptyList<String>()
         setContent {
@@ -66,6 +70,7 @@ class StudioScreenTest {
                     StudioApp(state.copy(films = listOf(training, match)), null, StudioActions(
                         preview = { _, video, _ ->
                             played = video?.filename
+                            playbackRequests++
                             kotlinx.coroutines.awaitCancellation()
                         },
                         exportHighlights = { _, names, destination, _ ->
@@ -84,12 +89,17 @@ class StudioScreenTest {
         onNodeWithContentDescription("播放第 2 球").performScrollTo().performClick()
         waitForIdle()
         assertEquals(points[1].filename, played)
+        runOnUiThread { wide = true }
+        onNodeWithContentDescription("比賽播放器").assertIsDisplayed()
+        onNodeWithText("關閉播放器").assertIsDisplayed()
+        assertEquals(1, playbackRequests)
+        runOnUiThread { wide = false }
         onNodeWithText("關閉播放器").performClick()
         onNodeWithText("第 3 球").performScrollTo().performClick()
         onNodeWithText("第 1 球").performScrollTo().performClick()
         capture("point-selection-folded")
         runOnUiThread { wide = true }
-        onNodeWithText("已剪好的比賽").assertIsDisplayed()
+        onNodeWithContentDescription("比賽播放器").assertIsDisplayed()
         onNodeWithText("已選 2 球 · 依比賽順序合成 1 支影片").assertIsDisplayed()
         onNodeWithText("合成並分享").assertIsEnabled().performClick()
         val expected = listOf(points.first().filename, points.last().filename)
@@ -97,6 +107,20 @@ class StudioScreenTest {
         onNodeWithText("儲存影片").performClick()
         assertEquals(expected, saved)
         capture("point-selection-unfolded")
+        onNodeWithText("技術資料").performClick()
+        onNodeWithText("原片長度").assertIsDisplayed()
+        capture("match-technical-unfolded")
+        onNodeWithContentDescription("版面設定").performClick()
+        onNodeWithText("播放區寬度").assertIsDisplayed()
+        onNodeWithText("間距").assertIsDisplayed()
+        onNodeWithText("文字大小").assertIsDisplayed()
+        capture("match-layout-controls", onNode(isDialog()))
+        onNodeWithText("完成", substring = false).performClick()
+        runOnUiThread { wide = false }
+        onNodeWithText("原片長度").assertIsDisplayed()
+        runOnUiThread { wide = true }
+        onNodeWithText("精華", substring = false).performClick()
+        onNodeWithText("已選 2 球 · 依比賽順序合成 1 支影片").assertIsDisplayed()
         onNodeWithText("分享整場精華").performScrollTo().performClick()
         assertEquals(listOf(reel.filename), shared)
         onNodeWithText("儲存整場精華").performScrollTo().performClick()
@@ -216,6 +240,33 @@ class StudioScreenTest {
         onNode(hasText(second.title) and hasAnyAncestor(isDialog())).performClick()
         onNodeWithText("交給 Drive App（1）").performClick()
         assertEquals(listOf(second.key), sent)
+    }
+
+    @Test fun permissionReturnAfterRecreationContinuesToRevalidateTheCachedApk() = ui {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val cached = File(app.cacheDir, "$VERIFIED_UPDATE_DIRECTORY/highlightcraft-update-123456.apk")
+        cached.parentFile?.mkdirs()
+        cached.writeText("invalid")
+        val pending = Bundle().apply {
+            putInt("code", BuildConfig.VERSION_CODE + 1)
+            putLong("bytes", cached.length())
+            putString("name", BuildConfig.VERSION_NAME)
+            putString("sha256", "0".repeat(64))
+            putString("file", cached.name)
+            putString("action", UpdateSystemAction.SETTINGS.name)
+        }
+        shadowOf(app.packageManager).setCanRequestPackageInstalls(false)
+        val updater = UpdateViewModel(app, SavedStateHandle(mapOf("pending-system-update" to pending))) { null }
+        setContent { CraftTheme { UpdatePrompt(updater, true) {} } }
+        onNodeWithText("允許安裝").assertIsNotEnabled()
+        runOnIdle {
+            shadowOf(app.packageManager).setCanRequestPackageInstalls(true)
+            updater.onSystemReturn(Activity.RESULT_CANCELED, null)
+        }
+        waitUntil(timeoutMillis = 5000) {
+            onAllNodesWithText("更新檔案的 SHA-256 校驗失敗。").fetchSemanticsNodes().isNotEmpty()
+        }
+        assertFalse(cached.exists())
     }
 
     @Test fun updateChecksWithoutWorkspaceOrDriveAndDistinguishesAnUnpublishedFeed() = ui {

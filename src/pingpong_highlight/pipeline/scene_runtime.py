@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
 
@@ -13,14 +13,126 @@ from pingpong_highlight.pipeline import (
     scene_audio,
     scene_cadence,
     scene_features,
+    scene_global,
     scene_pose,
     scene_ranker,
+    scene_v55_ranker,
     scene_vision,
 )
-from pingpong_highlight.pipeline.media import MediaError
+from pingpong_highlight.pipeline.media import MediaError, SceneInputUnavailable
 from pingpong_highlight.pipeline.models import MediaInfo, PointCandidate
 
 MODEL_RELATIVE_PATH = Path("models/v5_scene_ranker.npz")
+FALLBACK_MODEL_PATH = Path("models/v5_1_scene_ranker.npz")
+PACKAGE_MODEL = Path(__file__).resolve().parents[1] / FALLBACK_MODEL_PATH
+V55_MODEL_PATH = Path("models/v5_5_scene_ranker.npz")
+PACKAGE_V55_MODEL = Path(__file__).resolve().parents[1] / V55_MODEL_PATH
+V55_SHA256 = "c1824e696aec64495eab1d44f5381b05367d5644dede8630c0be168238e8d17e"
+
+
+@dataclass(frozen=True)
+class SceneRanking:
+    candidates: list[PointCandidate]
+    model: str
+    route: str
+    table: scene_vision.TableAssessment | None
+    details: dict | None = None
+
+    def evidence(self):
+        result = {"model_version": self.model, "route": self.route}
+        if self.table is not None:
+            result.update(
+                table_confidence=self.table.confidence,
+                table_aspect_ratio=self.table.aspect_ratio,
+                table_axis_stretch=self.table.axis_stretch,
+                table_evidence=self.table.evidence,
+            )
+        if self.details:
+            result.update(self.details)
+        return result
+
+
+def model_path(data_dir: Path) -> Path | None:
+    candidates = (
+        data_dir / V55_MODEL_PATH,
+        PACKAGE_V55_MODEL,
+        data_dir / FALLBACK_MODEL_PATH,
+        PACKAGE_MODEL,
+        data_dir / MODEL_RELATIVE_PATH,
+    )
+    return next((candidate for candidate in candidates if candidate.is_file()), None)
+
+
+def _extractor_weight(data_dir: Path, filename: str) -> Path:
+    override = data_dir / "models" / filename
+    return override if override.is_file() else PACKAGE_V55_MODEL.with_name(filename)
+
+
+def rank_v55(
+    source: Path,
+    media: MediaInfo,
+    candidates: list[PointCandidate],
+    weights: Path,
+    data_dir: Path,
+) -> SceneRanking:
+    """Apply the frozen V5.5 release to measured windows from a Studio job."""
+    if not media.has_audio or media.duration < 5:
+        raise SceneInputUnavailable("V5.5 需要至少五秒且含音軌的原片。")
+    with weights.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != V55_SHA256:
+        raise MediaError("V5.5 排序權重的 SHA-256 與 Studio 發行版本不符。")
+    import torch
+
+    from pingpong_highlight.pipeline import scene_v55_appearance, scene_v55_features
+
+    model = scene_v55_ranker.load(weights)
+    batches = [_feature_spans(candidate, media.duration) for candidate in candidates]
+    spans = [span for batch in batches for span in batch]
+    measured = scene_v55_features.extract(
+        source,
+        media,
+        spans,
+        pose_path=_extractor_weight(data_dir, scene_pose.FILENAME),
+        appearance_path=_extractor_weight(data_dir, scene_v55_appearance.FILENAME),
+        use_cuda=torch.cuda.is_available(),
+    )
+    matrix = np.asarray(
+        [[window[name] for name in model.feature_names] for window in measured.features],
+        dtype=np.float32,
+    )
+    rows = scene_v55_ranker.predict(
+        model, matrix, model.feature_names, measured.core, measured.legacy, measured.route
+    )
+    decisions = scene_ranker.SceneDecisions(
+        probabilities=np.asarray(
+            [[r["scene_probabilities"][name] for name in scene_ranker.CLASSES] for r in rows]
+        ),
+        admitted=np.asarray([r["admitted"] for r in rows]),
+        scene=np.asarray([scene_ranker.CLASSES.index(r["scene"]) for r in rows]),
+        quality=np.asarray([r["score"] for r in rows]),
+        # V5.5 can override the backbone cadence veto. Record that earlier
+        # decision per window without declaring it the final rejection cause.
+        cadence_filtered=np.zeros(len(rows), dtype=bool),
+    )
+    details = {
+        "weights_sha256": digest,
+        "input_schema": model.input_schema,
+        "variant": model.variant,
+        "feature_count": len(model.feature_names),
+        "calibration": measured.calibration,
+        "windows": [
+            {"start_sec": float(start), "end_sec": float(end), **row}
+            for (start, end), row in zip(spans, rows, strict=True)
+        ],
+    }
+    return SceneRanking(
+        _ranked(candidates, batches, decisions),
+        model.version,
+        measured.route,
+        measured.table,
+        details,
+    )
 
 
 def _feature_spans(candidate: PointCandidate, duration: float):
@@ -54,39 +166,86 @@ def apply(
     *,
     table_corners: np.ndarray | None = None,
 ) -> list[PointCandidate]:
+    return rank(source, media, candidates, model, table_corners=table_corners).candidates
+
+
+def rank(
+    source: Path,
+    media: MediaInfo,
+    candidates: list[PointCandidate],
+    model: dict,
+    *,
+    table_corners: np.ndarray | None = None,
+) -> SceneRanking:
+    version = model.get("model_version", scene_ranker.MODEL_VERSION)
     if not candidates:
-        return []
+        return SceneRanking([], version, "no_candidates", None)
     if not media.has_audio or media.duration < 5:
         raise MediaError("V5 requires a recording with an audio track and at least five seconds")
     known = _bound_calibration(source, model)
     table = table_corners if table_corners is not None else (known[0] if known else None)
-    if table is None:
+    assessment = None
+    if "fallback" in model:
+        assessment = (
+            scene_vision.assess_table(source, media.duration)
+            if table is None
+            else scene_vision.assess_corners(table, 1.0, "source-bound" if known else "provided")
+        )
+        table = assessment.corners
+    elif table is None:
         table = scene_vision.infer_table(source, media.duration)
     batches = [_feature_spans(c, media.duration) for c in candidates]
     spans = [span for batch in batches for span in batch]
+    envelope = scene_audio.band_envelope(source)
+    center, scale = known[1] if known else scene_audio.session_standardize([envelope])[0]
+    acoustic = scene_audio.normalize(envelope, center, scale)
+    fallback = assessment is not None and not assessment.use_geometry
+    try:
+        decisions = _scene_decisions(source, media, spans, acoustic, table, model, fallback)
+    except RuntimeError as error:
+        raise MediaError(f"Player pose or scene processing failed: {error}") from error
+    route = "global-unrectified" if fallback else "table-rectified"
+    return SceneRanking(_ranked(candidates, batches, decisions), version, route, assessment)
+
+
+def _scene_decisions(source, media, spans, acoustic, table, model, fallback):
     extra = {}
-    use_cuda = False
+    detector = None
     if "cadence" in model:
-        try:
-            detector = scene_pose.PoseDetector(model["pose_weights"])
-            poses = detector.track(source, media, table, spans)
-            use_cuda = detector.device == "cuda"
-        except RuntimeError as error:
-            raise MediaError(f"V5 player pose extraction failed: {error}") from error
+        detector = scene_pose.PoseDetector(model["pose_weights"])
         peaks = scene_cadence.impact_peaks(source, media)
         cadence, regularity = zip(
             *(scene_cadence.window(peaks, start, end, media.duration) for start, end in spans),
             strict=True,
         )
-        extra.update(
-            pose=np.stack([scene_pose.window(poses, start, end) for start, end in spans]),
-            cadence=np.stack(cadence),
-            regularity=np.asarray(regularity),
+        extra.update(cadence=np.stack(cadence), regularity=np.asarray(regularity))
+    if fallback:
+        trace = scene_global.track(source, media, spans, detector)
+        scale, angles, travel = scene_global.prepare(trace)
+        features = np.stack(
+            [
+                scene_global.window(
+                    acoustic,
+                    trace,
+                    scale,
+                    start,
+                    end,
+                    media.duration,
+                    angles,
+                    travel,
+                    schema=model["fallback"].get("schema", scene_global.VERSION),
+                )
+                for start, end in spans
+            ]
         )
-    envelope = scene_audio.band_envelope(source)
-    center, scale = known[1] if known else scene_audio.session_standardize([envelope])[0]
-    acoustic = scene_audio.normalize(envelope, center, scale)
-    flow = scene_vision.track(source, media.rotation, table, cuda=use_cuda)
+        return scene_ranker.predict_global(model["fallback"], features, **extra)
+
+    if detector is not None:
+        poses = detector.track(source, media, table, spans)
+        extra["pose"] = np.stack([scene_pose.window(poses, start, end) for start, end in spans])
+    flow = scene_vision.track(
+        source, media.rotation, table, cuda=bool(detector and detector.device == "cuda")
+    )
     flow_scale = scene_features.motion_scale(flow)
     features = np.stack(
         [
@@ -94,8 +253,10 @@ def apply(
             for start, end in spans
         ]
     )
-    decisions = scene_ranker.predict(model, features, **extra)
+    return scene_ranker.predict(model, features, **extra)
 
+
+def _ranked(candidates, batches, decisions):
     result = []
     offset = 0
     for candidate, spans in zip(candidates, batches, strict=True):

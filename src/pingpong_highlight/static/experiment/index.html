@@ -8,11 +8,11 @@
     <meta name="hc-root-path" content="__HC_ROOT_PATH__" />
     <title data-i18n="experiment.documentTitle">HighlightCraft — V3 桌球實驗回看</title>
     <link rel="icon" href="__HC_ROOT_PATH__/static/brand.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/styles.css?v=1.8.0" />
-    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/experiment/experiment.css?v=1.8.0" />
+    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/styles.css?v=1.8.1" />
+    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/experiment/experiment.css?v=1.8.1" />
     <script src="__HC_ROOT_PATH__/static/paths.js"></script>
-    <script src="__HC_ROOT_PATH__/static/i18n.js?v=1.8.0"></script>
-    <script src="__HC_ROOT_PATH__/static/experiment/experiment.js?v=1.8.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/i18n.js?v=1.8.1"></script>
+    <script src="__HC_ROOT_PATH__/static/experiment/experiment.js?v=1.8.1" defer></script>
   </head>
   <body>
     <header class="topbar experiment-bar">
@@ -35,10 +35,13 @@
           <h1 id="experimentTitle" data-i18n="experiment.pageTitle">V3 桌球實驗回看</h1>
           <p data-i18n="experiment.lead">看整支集錦，再對照高分、淘汰與漏抓片段的判定依據。</p>
         </div>
-        <button id="playReel" type="button" class="primary" hidden>
-          <span class="play-glyph" aria-hidden="true"></span>
-          <span data-i18n="experiment.playReel">播放 V3 集錦</span>
-        </button>
+        <div class="experiment-actions">
+          <a class="button experiment-back" href="__HC_ROOT_PATH__/experiment/recut" data-i18n="recut.title">原剪與重剪對照</a>
+          <button id="playReel" type="button" class="primary" hidden>
+            <span class="play-glyph" aria-hidden="true"></span>
+            <span data-i18n="experiment.playReel">播放 V3 集錦</span>
+          </button>
+        </div>
       </div>
 
       <section id="reviewState" class="review-state" aria-labelledby="reviewStateTitle">

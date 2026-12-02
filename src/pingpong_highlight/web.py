@@ -58,7 +58,12 @@ from pingpong_highlight.drive import (
     DriveImportError,
     DriveImportManager,
 )
-from pingpong_highlight.drive_archive import DriveArchiveManager, DriveArchiver
+from pingpong_highlight.drive_archive import (
+    DRIVE_ID,
+    DriveArchiveManager,
+    DriveArchiver,
+    drive_archive_filename,
+)
 from pingpong_highlight.jobs import JobManager
 from pingpong_highlight.pipeline.media import (
     MAX_SELECTED_REEL_BYTES,
@@ -446,23 +451,34 @@ def _upload_payload(
         "job_id": record.job_id,
         "created_at": record.created_at,
         "updated_at": record.updated_at,
-        "drive_archive": _drive_archive_payload(drive_archive),
+        "drive_archive": _drive_archive_payload(drive_archive, upload=record),
     }
     if owner is not None:
         payload["owner"] = _user_payload(owner)
     return payload
 
 
-def _drive_archive_payload(record: DriveArchiveRecord | None) -> dict[str, Any] | None:
+def _drive_archive_payload(
+    record: DriveArchiveRecord | None, *, upload: UploadRecord | None,
+) -> dict[str, Any] | None:
     if record is None:
         return None
-    return {
+    payload = {
         "status": record.status,
         "attempts": record.attempts,
         "error": record.error,
         "drive_file_id": record.drive_file_id,
         "updated_at": record.updated_at,
     }
+    if (
+        upload is not None
+        and record.status == "archived"
+        and record.drive_file_id
+        and DRIVE_ID.fullmatch(record.drive_file_id)
+    ):
+        payload["filename"] = drive_archive_filename(upload)
+        payload["web_view_link"] = f"https://drive.google.com/file/d/{record.drive_file_id}/view"
+    return payload
 
 
 def _job_payload(
@@ -738,7 +754,7 @@ def create_app(
 
     app = FastAPI(
         title="Ping-Pong Auto Highlight",
-        version="1.8.0",
+        version="1.8.1",
         lifespan=lifespan,
         root_path=settings.root_path,
         docs_url=None,
@@ -1265,7 +1281,10 @@ def create_app(
             )
         database.retry_drive_archive(upload_id, binding=drive_archives.binding, user_id=viewer)
         drive_archives.enqueue(upload_id)
-        updated = _drive_archive_payload(database.get_drive_archive(upload_id, user_id=viewer))
+        updated = _drive_archive_payload(
+            database.get_drive_archive(upload_id, user_id=viewer),
+            upload=database.get_upload(upload_id, user_id=viewer),
+        )
         if updated is None:
             raise HTTPException(status_code=404, detail="Drive archive not found")
         return updated
@@ -1351,7 +1370,7 @@ def create_app(
             if archive_viewer and upload is not None and upload.user_id == archive_viewer
             else None
         )
-        payload["drive_archive"] = _drive_archive_payload(archive)
+        payload["drive_archive"] = _drive_archive_payload(archive, upload=upload)
         return payload
 
     @app.get("/api/jobs")

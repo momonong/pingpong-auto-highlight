@@ -124,6 +124,11 @@ internal class UpdatePackageStore(
         }
     }
 
+    fun existingVerifiedFile(name: String): File? {
+        if (!name.matches(Regex("highlightcraft-update-[0-9]+\\.apk"))) return null
+        return File(verified, name).takeIf(File::isFile)
+    }
+
     fun removeExpired() {
         val expiry = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(1)
         for (directory in listOf(staging, verified)) {

@@ -10,6 +10,7 @@ COPY requirements-build.lock ./
 RUN python -m pip install --no-cache-dir --require-hashes -r requirements-build.lock
 
 COPY pyproject.toml README.md ./
+COPY scripts/stage_studio_models.py ./scripts/
 COPY src ./src
 RUN python -m pip wheel --no-cache-dir --no-deps --no-build-isolation --wheel-dir /wheels .
 
@@ -34,13 +35,14 @@ RUN python -m pip install --no-cache-dir --require-hashes -r requirements.lock
 
 COPY --from=builder /wheels/*.whl /tmp/wheels/
 RUN python -m pip install --no-cache-dir --no-deps /tmp/wheels/*.whl \
+    && python -m pip check \
     && rm -rf /tmp/wheels \
     && groupadd --gid 10001 pingpong \
     && useradd --uid 10001 --gid 10001 --system --no-create-home pingpong \
     && mkdir -p /data \
     && chown pingpong:pingpong /data
 
-ARG APP_VERSION=1.8.0
+ARG APP_VERSION=1.8.1
 ARG VCS_REF=unknown
 
 LABEL org.opencontainers.image.title="Ping-Pong Auto Highlight" \

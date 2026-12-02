@@ -114,10 +114,26 @@ const net = require('node:net');
     assert.equal(await download.failure(), null);
     await card.locator('.result-panel > summary').click();
     await page.waitForFunction(() => document.querySelector('#jobList video').readyState >= 2);
-    await card.locator('video').evaluate(video => video.play());
+    await card.locator('.result-panel video').evaluate(video => video.play());
     await page.waitForFunction(() => document.querySelector('#jobList video').currentTime > 0.2);
     await card.locator('.result-panel > summary').click();
     await page.waitForFunction(() => !document.querySelector('#jobList source').hasAttribute('src'));
+
+    await card.locator('.candidate-review > summary').click();
+    assert.equal(await card.locator('.candidate-list li').count(), 2);
+    const selectedCandidate = card.locator('.candidate-list button[aria-pressed="true"]');
+    assert.match(await selectedCandidate.innerText(), /0:00\.000–0:01\.589/);
+    assert.match(await selectedCandidate.innerText(), /0:00\.343–0:01\.123/);
+    assert.match(await selectedCandidate.innerText(), /前 0\.343 秒 · 後 0\.466 秒/);
+    await card.locator('.candidate-play').click();
+    await page.waitForFunction(() => document.querySelector('.candidate-review video').currentTime > 0.2);
+    assert.match(await card.locator('.candidate-review video').getAttribute('src'), /point_001_rank_01\.mp4$/);
+    await page.screenshot({path: path.join(dir, 'candidate-preview-desktop.png')});
+    await card.locator('.candidate-list button').nth(1).click();
+    assert.equal(await card.locator('[data-candidate-cut]').innerText(), '未知');
+    assert.match(await card.locator('[data-candidate-padding]').innerText(), /前 未知 · 後 未知/);
+    assert.equal(await card.locator('.candidate-review video').isVisible(), false);
+    await card.locator('.candidate-review > summary').click();
 
     // Multiple picks are staged before consent and use separate TUS sessions.
     const batch = ['比賽上半場.mp4', '比賽下半場.mp4'].map(name => ({
@@ -134,13 +150,23 @@ const net = require('node:net');
 
     // Desktop archival UX consumes the new backend contract using controlled archive statuses.
     let archiveStatus = 'failed';
+    let phaseOverride;
     const archivedJob = batchJobs.find(job => job.upload_id === originalUploadId);
-    const archivedJobCard = page.locator('[data-job-id="' + archivedJob.id + '"]');
+    const archivedJobCard = page.locator('#jobList article[data-job-id="' + archivedJob.id + '"]');
     await page.route('**/api/jobs?**', async route => {
       const response = await route.fetch();
       const payload = await response.json();
       for (const job of payload.jobs) {
-        if (job.id === archivedJob.id) job.drive_archive = {status: archiveStatus, attempts: 1};
+        if (job.id !== archivedJob.id) continue;
+        job.drive_archive = {
+          status: archiveStatus, attempts: 1,
+          ...(archiveStatus === 'failed' && {error: 'Fixture Drive request failed'}),
+          ...(archiveStatus === 'archived' && {
+            filename: 'original [fixture].mp4',
+            web_view_link: 'https://drive.google.com/file/d/fixture_184/view',
+          }),
+        };
+        if (phaseOverride) Object.assign(job, phaseOverride);
       }
       await route.fulfill({response, json: payload});
     });
@@ -151,8 +177,50 @@ const net = require('node:net');
       return route.fulfill({status: 202, json: {status: 'queued'}});
     });
     await page.locator('#refreshButton').click();
+    await archivedJobCard.locator('[data-retry-drive-archive]').waitFor();
+    assert.equal(await archivedJobCard.locator('.job-archive-error').innerText(), 'Fixture Drive request failed');
+    assert.equal(await archivedJobCard.locator('.job-archive-receipt').count(), 0);
+    await page.locator('[data-filter="failed"]').click();
+    assert.equal(await archivedJobCard.isVisible(), true);
+    await page.screenshot({path: path.join(dir, 'archive-error-desktop.png')});
+    await page.locator('[data-filter="all"]').click();
     await archivedJobCard.locator('[data-retry-drive-archive]').click();
-    await page.locator('[data-job-id="' + archivedJob.id + '"] .job-archive[data-state="queued"]').waitFor();
+    await archivedJobCard.locator('.job-archive[data-state="queued"]').waitFor();
+    const stage = archivedJobCard.locator('.job-workflow [aria-current="step"]');
+    for (const [status, step, label] of [
+      ['queued', 'queued', '排程'],
+      ['processing', 'exporting-point-1', '剪輯'],
+      ['processing', 'editing-point-reel', '產生預覽'],
+    ]) {
+      phaseOverride = {status, stage: step, result: null};
+      await page.locator('#refreshButton').click();
+      await stage.getByText(label, {exact: true}).waitFor();
+    }
+    phaseOverride = null;
+    archiveStatus = 'archiving';
+    await page.locator('#refreshButton').click();
+    await archivedJobCard.locator('.status').getByText('Google Drive 歸檔中', {exact: true}).waitFor();
+    assert.equal(await archivedJobCard.locator('.job-archive-receipt').count(), 0);
+    await page.locator('[data-filter="active"]').click();
+    assert.equal(await archivedJobCard.isVisible(), true);
+    await page.screenshot({path: path.join(dir, 'archive-progress-desktop.png')});
+    await page.locator('[data-filter="ready"]').click();
+    assert.equal(await archivedJobCard.isVisible(), false);
+    await page.locator('[data-filter="all"]').click();
+    await archivedJobCard.locator('.result-panel > summary').click();
+    const preview = await archivedJobCard.locator('.result-panel video').elementHandle();
+    archiveStatus = 'archived';
+    await page.locator('#refreshButton').click();
+    await stage.getByText('完成', {exact: true}).waitFor();
+    assert.equal(await preview.evaluate(video => video.isConnected), true);
+    await page.locator('[data-filter="ready"]').click();
+    assert.equal(await archivedJobCard.isVisible(), true);
+    await page.locator('[data-filter="all"]').click();
+    const receipt = archivedJobCard.locator('.job-archive-receipt');
+    assert.match(await receipt.innerText(), /original \[fixture\]\.mp4/);
+    assert.equal(await receipt.locator('a').getAttribute('href'), 'https://drive.google.com/file/d/fixture_184/view');
+    await archivedJobCard.locator('.result-panel > summary').click();
+    await page.screenshot({path: path.join(dir, 'archive-receipt-desktop.png')});
     await page.unroute('**/api/jobs?**');
     await page.unroute('**/api/uploads/*/drive-archive/retry');
 
@@ -241,7 +309,7 @@ const net = require('node:net');
     await page.setViewportSize({width: 320, height: 740});
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({result: 'PASS', artifacts: dir, checks: ['desktop/mobile', 'prefixed Android feed', 'batch intake', 'Drive archive UX fixture', 'resume after reload', 'playback/download', 'Drive fixture', 'admin/annotations', 'offline/503/malformed health', 'stale progress/recovery', 'language', 'account isolation']}));
+    console.log(JSON.stringify({result: 'PASS', artifacts: dir, checks: ['desktop/mobile', 'prefixed Android feed', 'batch intake', 'candidate windows and preview', 'full workflow and Drive archive fixture', 'resume after reload', 'playback/download', 'Drive fixture', 'admin/annotations', 'offline/503/malformed health', 'stale progress/recovery', 'language', 'account isolation']}));
     await context.close();
     await mobileContext.close();
   } finally {

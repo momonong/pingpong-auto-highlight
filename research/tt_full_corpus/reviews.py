@@ -38,6 +38,7 @@ EXPANSION = "priority_expansion.json"
 LEGACY_DATASET = "tt_clustering_distill_v1.jsonl"
 BLIND_POINT_MAX_DISTANCE = 0.10
 PRICE_SOURCE = "https://developers.openai.com/api/docs/pricing"
+CREDIT_EXHAUSTION = frozenset({"insufficient_quota", "credit_balance_exhausted"})
 
 EVIDENCE_PROMPT = (
     "brief_reason 請以一句繁體中文寫出評分或判定的直接可見理由。"
@@ -268,8 +269,9 @@ def _request_inputs(legacy, item, model):
     )
 
 
-def _payload(inputs, model):
-    return dict(inputs, max_output_tokens=MAX_OUTPUT[model], service_tier="default", store=False)
+def _payload(inputs, model, *, max_output=None):
+    limit = MAX_OUTPUT[model] if max_output is None else max_output
+    return dict(inputs, max_output_tokens=limit, service_tier="default", store=False)
 
 
 def _center_evidence(item, label, frame):
@@ -700,6 +702,11 @@ class _Ledger:
         marker = work / BINDING
         self.batch = binding.get("batch", BATCH)
         self.cap = _uint(binding.get("cap_nusd", CAP))
+        self.max_output = MAX_OUTPUT | binding.get("max_output_tokens", {})
+        if self.max_output.keys() != MAX_OUTPUT.keys() or any(
+            not 0 < _uint(limit) <= MAX_OUTPUT[model] for model, limit in self.max_output.items()
+        ):
+            raise ValueError("Invalid review output token bounds")
         self.credential_loader = credential_loader
         self.credential_ref = credential_ref
         self.label_decoder = label_decoder
@@ -774,6 +781,8 @@ class _Ledger:
                     self.put(record)
                 if record["status"] == "completed":
                     self.append(record)
+                if record.get("error_code") in CREDIT_EXHAUSTION:
+                    self.provider_stop = record["error_code"]
             with self.condition:
                 if self.committed >= self.cap or any(
                     r.get("meter_fault") for r in self.records.values()
@@ -821,7 +830,7 @@ class _Ledger:
                 < record["preflight_input_tokens"]
                 < record["input_token_bound"]
                 < SHORT_CONTEXT
-                or record["max_output_tokens"] != MAX_OUTPUT[record["model"]]
+                or record["max_output_tokens"] != self.max_output[record["model"]]
             ):
                 raise RuntimeError("Invalid V3 journal reservation")
         elif exposure or observed or reserved or record["status"] != "completed":
@@ -901,7 +910,7 @@ class _Ledger:
     def check_dispatch(self, model):
         if self.fatal or self.provider_stop:
             raise ReviewGap(self.provider_stop or "driver_stopping")
-        minimum = (INPUT_PAD + 1) * RATES[model][3] + MAX_OUTPUT[model] * RATES[model][4]
+        minimum = (INPUT_PAD + 1) * RATES[model][3] + self.max_output[model] * RATES[model][4]
         if self.budget_stopped or (self.committed + minimum > self.cap and not self.active):
             self.note_budget_stop()
             raise BudgetReached
@@ -952,9 +961,9 @@ class _Ledger:
                     self.note_budget_stop()
                 if finished["status"] == "completed":
                     self.append(finished)
-                if finished.get("http_status") in (401, 402, 403) or (
-                    finished.get("error_code") == "insufficient_quota"
-                ):
+                if finished.get("error_code") in CREDIT_EXHAUSTION:
+                    self.provider_stop = finished["error_code"]
+                elif finished.get("http_status") in (401, 402, 403):
                     self.provider_stop = f"provider_http_{finished['http_status']}"
                 return finished
             finally:
@@ -1010,7 +1019,8 @@ def _review_job(ledger, item, model, reason, all_reasons, threshold, history, pr
 
 def _submit_review(ledger, item, model, inputs, base, prompt_version, reuse_note):
     job_key = item["chunk_id"], model
-    payload = _payload(inputs, model)
+    limit = ledger.max_output[model]
+    payload = _payload(inputs, model, max_output=limit)
     with ledger.condition:
         ledger.check_dispatch(model)
     with requests.Session() as session:
@@ -1029,7 +1039,7 @@ def _submit_review(ledger, item, model, inputs, base, prompt_version, reuse_note
         bound = tokens + INPUT_PAD
         if not prior._text(count_id) or not 0 < tokens < bound < SHORT_CONTEXT:
             raise ReviewGap("preflight_unverified_token_count")
-        hold = bound * RATES[model][3] + MAX_OUTPUT[model] * RATES[model][4]
+        hold = bound * RATES[model][3] + limit * RATES[model][4]
         for attempt in range(len(ledger.attempts(job_key)), 4):
             client_id = str(uuid.uuid4())
             request_record = ledger.reserve(
@@ -1046,7 +1056,7 @@ def _submit_review(ledger, item, model, inputs, base, prompt_version, reuse_note
                     preflight_input_tokens=tokens,
                     input_token_bound=bound,
                     token_count_request_id=count_id,
-                    max_output_tokens=MAX_OUTPUT[model],
+                    max_output_tokens=limit,
                     request_sha256=_sha(payload),
                     historical_reuse_check=reuse_note,
                     prompt_version=prompt_version,

@@ -18,6 +18,7 @@ SCALE = (
     "h='trunc(ih*min(512/(iw*sar),512/ih)/2)*2',"
     "setsar=1,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=black"
 )
+EVIDENCE_PIXELS = frozenset({512, 640, 768, 1024})
 
 
 def _ffprobe(path: Path, entries: str, *additional: str) -> dict:
@@ -210,7 +211,7 @@ def prepare_frames(item: dict, n: int, work: Path) -> tuple[dict, list[Path]]:
     if not isinstance(n, int) or not 1 <= n <= 99:
         raise ValueError("Expected a positive frame count from 1 through 99")
     pixels = item.get("review_pixels", 512)
-    if type(pixels) is not int or pixels not in {512, 768, 1024}:
+    if type(pixels) is not int or pixels not in EVIDENCE_PIXELS:
         raise ValueError("Invalid evidence image resolution")
     work = Path(work)
     path = Path(item["video_path"])

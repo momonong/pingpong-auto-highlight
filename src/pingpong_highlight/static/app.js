@@ -357,8 +357,9 @@ async function initializeApplication(user) {
     showLogin("error.loginPayload");
     return;
   }
-  if (new URLSearchParams(window.location.search).get("next") === "experiment") {
-    window.location.replace(HC.url("/experiment"));
+  const next = new URLSearchParams(window.location.search).get("next");
+  if (next === "experiment" || next === "experiment-recut") {
+    window.location.replace(HC.url(next === "experiment" ? "/experiment" : "/experiment/recut"));
     return;
   }
   const generation = resetUserState(user);

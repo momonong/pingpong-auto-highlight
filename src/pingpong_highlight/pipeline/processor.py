@@ -8,11 +8,12 @@ from pathlib import Path
 from typing import Any
 
 from pingpong_highlight.config import Settings
-from pingpong_highlight.pipeline import scene_ranker, scene_runtime
+from pingpong_highlight.pipeline import scene_pose, scene_ranker, scene_runtime, scene_v55_ranker
 from pingpong_highlight.pipeline.audio import analyze_audio
 from pingpong_highlight.pipeline.detect import DetectionConfig, detect_points
 from pingpong_highlight.pipeline.media import (
     MediaError,
+    SceneInputUnavailable,
     build_point_reel,
     export_clip,
     probe_media,
@@ -58,14 +59,25 @@ class HighlightProcessor:
 
         report(0.75, "detecting-points")
         warnings: list[str] = []
-        scene_weights = self.settings.data_dir / scene_runtime.MODEL_RELATIVE_PATH
-        scene_used = False
+        scene_weights = scene_runtime.model_path(self.settings.data_dir)
+        scene_result = None
 
         def scene_candidates(candidates):
-            nonlocal scene_used
+            nonlocal scene_result
+            if scene_weights.name == scene_runtime.V55_MODEL_PATH.name:
+                try:
+                    scene_result = scene_runtime.rank_v55(
+                        source, media, candidates, scene_weights, self.settings.data_dir
+                    )
+                except SceneInputUnavailable as exc:
+                    warnings.append(f"V5.5 缺少原片觀測，已使用音訊與動態候選。{exc}")
+                    return candidates
+                return scene_result.candidates
             try:
                 model = scene_ranker.load(scene_weights)
-                revised = scene_runtime.apply(source, media, candidates, model)
+                if "pose_weights" in model:
+                    model["pose_weights"] = self.settings.data_dir / "models" / scene_pose.FILENAME
+                scene_result = scene_runtime.rank(source, media, candidates, model)
             except (
                 MediaError,
                 ValueError,
@@ -76,8 +88,7 @@ class HighlightProcessor:
             ) as exc:
                 warnings.append(f"V5 場景辨識未啟用。{exc}")
                 return candidates
-            scene_used = True
-            return revised
+            return scene_result.candidates
 
         detection = detect_points(
             media.duration,
@@ -90,8 +101,13 @@ class HighlightProcessor:
                 pre_roll=self.settings.clip_pre_roll_seconds,
                 post_roll=self.settings.clip_post_roll_seconds,
             ),
-            rank_candidates=scene_candidates if scene_weights.is_file() else None,
+            rank_candidates=scene_candidates if scene_weights is not None else None,
         )
+        scene_used = scene_result is not None
+        cascade_version = {
+            scene_ranker.FALLBACK_MODEL_VERSION: "v5.1",
+            scene_v55_ranker.MODEL_VERSION: "v5.5",
+        }.get(scene_result.model if scene_used else None, "v5")
         points = detection.points
         counted_decisions = Counter(candidate.selection for candidate in detection.candidates)
         selection_counts = {
@@ -134,7 +150,9 @@ class HighlightProcessor:
                 reel_duration = reel_media.duration
 
         result: dict[str, Any] = {
-            "algorithm_version": "point-reel-v5-scene-cascade" if scene_used else "point-reel-v5",
+            "algorithm_version": f"point-reel-{cascade_version}-scene-cascade"
+            if scene_used
+            else "point-reel-v5",
             "source_name": source_name,
             "media": media.to_dict() | {"path": source_name},
             "summary": {
@@ -153,7 +171,7 @@ class HighlightProcessor:
                 ),
             },
             "selection": {
-                "policy": "v5-match-then-relative-score"
+                "policy": f"{cascade_version}-match-then-relative-score"
                 if scene_used
                 else "relative-score-threshold",
                 "minimum_point_score_ratio": self.settings.minimum_point_score_ratio,
@@ -180,6 +198,8 @@ class HighlightProcessor:
             "warnings": warnings,
             "files": [*files, {"name": "analysis.json", "kind": "analysis"}],
         }
+        if scene_used:
+            result["scene_model"] = scene_result.evidence()
         analysis_path = output_dir / "analysis.json"
         analysis_path.write_text(
             json.dumps(result, ensure_ascii=False, indent=2),
