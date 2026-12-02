@@ -33,6 +33,41 @@ def test_missing_audio_reports_an_unavailable_scene_input(tmp_path):
         scene_runtime.rank_v55(source, media, [], tmp_path / "weights.npz", tmp_path)
 
 
+@pytest.mark.parametrize(
+    "cause", ["ffmpeg_cuda_out_of_memory", "torch_cuda_out_of_memory", "decode"]
+)
+def test_v55_retries_capacity_errors_on_cpu_and_preserves_decode_errors(
+    tmp_path, monkeypatch, cause
+):
+    import torch
+
+    from pingpong_highlight.pipeline import scene_v55_features
+
+    devices = []
+
+    def extract(*args, use_cuda, **kwargs):
+        devices.append(use_cuda)
+        if use_cuda:
+            if cause == "torch_cuda_out_of_memory":
+                raise torch.cuda.OutOfMemoryError()
+            raise MediaError(
+                "CUDA_ERROR_OUT_OF_MEMORY" if cause.startswith("ffmpeg") else "bad frame"
+            )
+        return "measured"
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    monkeypatch.setattr(scene_v55_features, "extract", extract)
+    if cause == "decode":
+        with pytest.raises(MediaError, match="bad frame"):
+            scene_runtime._measure_v55(tmp_path / "clip.mp4", None, [], tmp_path)
+        assert devices == [True]
+    else:
+        measured, reason = scene_runtime._measure_v55(tmp_path / "clip.mp4", None, [], tmp_path)
+        assert (measured, reason) == ("measured", cause)
+        assert devices == [True, False]
+
+
 def _linear_head(width, logits):
     return {
         "center": np.zeros(width, dtype=np.float32),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from dataclasses import dataclass, replace
 from itertools import pairwise
 from pathlib import Path
@@ -68,6 +69,31 @@ def _extractor_weight(data_dir: Path, filename: str) -> Path:
     return override if override.is_file() else PACKAGE_V55_MODEL.with_name(filename)
 
 
+def _measure_v55(source, media, spans, data_dir):
+    import torch
+
+    from pingpong_highlight.pipeline import scene_v55_appearance, scene_v55_features
+
+    weights = {
+        "pose_path": _extractor_weight(data_dir, scene_pose.FILENAME),
+        "appearance_path": _extractor_weight(data_dir, scene_v55_appearance.FILENAME),
+    }
+    retry_reason = None
+    if torch.cuda.is_available():
+        try:
+            return scene_v55_features.extract(source, media, spans, **weights, use_cuda=True), None
+        except torch.cuda.OutOfMemoryError:
+            retry_reason = "torch_cuda_out_of_memory"
+        except MediaError as error:
+            if "CUDA_ERROR_OUT_OF_MEMORY" not in str(error):
+                raise
+            retry_reason = "ffmpeg_cuda_out_of_memory"
+        # The failed extractor has unwound, so its temporary tensors can be released.
+        torch.cuda.empty_cache()
+        logging.getLogger(__name__).warning("Retrying V5.5 measurement on CPU (%s)", retry_reason)
+    return scene_v55_features.extract(source, media, spans, **weights, use_cuda=False), retry_reason
+
+
 def rank_v55(
     source: Path,
     media: MediaInfo,
@@ -82,21 +108,10 @@ def rank_v55(
         digest = hashlib.file_digest(stream, "sha256").hexdigest()
     if digest != V55_SHA256:
         raise MediaError("V5.5 排序權重的 SHA-256 與 Studio 發行版本不符。")
-    import torch
-
-    from pingpong_highlight.pipeline import scene_v55_appearance, scene_v55_features
-
     model = scene_v55_ranker.load(weights)
     batches = [_feature_spans(candidate, media.duration) for candidate in candidates]
     spans = [span for batch in batches for span in batch]
-    measured = scene_v55_features.extract(
-        source,
-        media,
-        spans,
-        pose_path=_extractor_weight(data_dir, scene_pose.FILENAME),
-        appearance_path=_extractor_weight(data_dir, scene_v55_appearance.FILENAME),
-        use_cuda=torch.cuda.is_available(),
-    )
+    measured, retry_reason = _measure_v55(source, media, spans, data_dir)
     matrix = np.asarray(
         [[window[name] for name in model.feature_names] for window in measured.features],
         dtype=np.float32,
@@ -126,6 +141,8 @@ def rank_v55(
             for (start, end), row in zip(spans, rows, strict=True)
         ],
     }
+    if retry_reason:
+        details["cpu_retry_reason"] = retry_reason
     return SceneRanking(
         _ranked(candidates, batches, decisions),
         model.version,
