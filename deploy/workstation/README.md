@@ -6,7 +6,7 @@
 
 ## 備妥 Studio 1.8.1 權重
 
-在 release checkout 根目錄執行以下命令。指定既有本機權重目錄與 ResNet18 檔案。腳本依清單驗證完整 SHA-256，並把權重放入套件目錄，供原始碼安裝、wheel 建置和 Docker 建置取用。權重留在本機建置環境。
+在 release checkout 根目錄執行以下命令。指定既有本機姿態模型目錄與 ResNet18 檔案。腳本依清單驗證完整 SHA-256，並把權重放入套件目錄，供原始碼安裝、wheel 建置和 Docker 建置取用。
 
 ```sh
 python3 scripts/stage_studio_models.py \
@@ -14,7 +14,7 @@ python3 scripts/stage_studio_models.py \
   --resnet18 "$local_resnet18_file"
 ```
 
-`--models-dir` 需要 `v5_5_scene_ranker.npz` 和 `keypointrcnn_resnet50_fpn_coco-fc266e95.pth`，如有已驗證的 `v5_1_scene_ranker.npz` 也會一併收錄。ResNet18 權重檔為 `resnet18-f37072fd.pth`。 [發行權重清單](../../src/pingpong_highlight/models/studio_manifest.json)
+原始碼已包含固定的 V5.5 排序權重。`--models-dir` 需要 `keypointrcnn_resnet50_fpn_coco-fc266e95.pth`。同一目錄如有 V5.5 或 V5.1 排序權重，通過雜湊檢查後也可用於打包。ResNet18 權重檔為 `resnet18-f37072fd.pth`。[發行權重清單](../../src/pingpong_highlight/models/studio_manifest.json)
 
 發布 wheel 時，以已有的 Python 建置依賴快取執行 `uv build --offline --wheel --out-dir "$wheel_dir"`。建置會再次驗證樹內的發行權重並拒絕缺失或不符的檔案。Docker 建置使用同一個檢查，從已備妥權重的 checkout 建置。
 
@@ -27,6 +27,16 @@ python3 scripts/stage_studio_models.py \
 發布 Android 時，以 `android/package_release.py` 產生版本化 APK 與 `latest.json`。在 HP 的 `/srv/highlightcraft-mobile/` 先安裝並驗證 APK，已有相同版本號的檔案只能接受相同位元組。最後原子替換 `latest.json`。以正式 HTTPS 下載並比對 SHA-256。剪輯電腦離線時，HP 仍可供應手機更新。
 
 切換工作區版本前先確認沒有進行中的上傳、剪輯或歸檔，並備份 SQLite 與相關資料。保留上個 release 和正式路由的快照。回復前先核對目前版本與資料格式，避免用舊程式操作不相容的新資料。
+
+## 用 46 秒實拍驗收正式站
+
+在剪輯工作站安裝本版 wheel。將已核對的實拍原片保存在私人目錄 `~/.local/share/highlightcraft-studio/acceptance/1.8.1/source-46s.mp4`。驗收工具會核對內建的完整 SHA-256，並從工作站的 `~/.config/highlightcraft-studio/drive.env` 讀取歸檔設定。在私人終端機執行以下命令，可在提示出現時輸入目前的工作區密碼。
+
+```sh
+~/.local/share/highlightcraft-studio/current/.venv/bin/highlightcraft-verify-production --studio-181-smoke --username "$studio_owner"
+```
+
+工具經正式 HTTPS 上傳原片並等待剪輯完成，核對 V5.5 權重與剪輯緩衝，解碼合輯，再按 Drive 檔案 ID 回讀原片、合輯與分析 JSON，比對位元組數、MD5、SHA-256 和私人權限。歸檔關係與每個步驟存於同一目錄的 `operation.json`。中斷後用原命令接續。結束碼 0 表示三檔驗證完成，1 為校驗失敗，2 為參數或授權不足，3 表示作業仍待確認。
 
 ## 發布一批私人的實驗回看
 

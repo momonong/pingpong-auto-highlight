@@ -13,6 +13,7 @@ MODEL_DIR = Path("src/pingpong_highlight/models")
 MANIFEST = "studio_manifest.json"
 RESNET18 = "resnet18-f37072fd.pth"
 V51 = "v5_1_scene_ranker.npz"
+V55 = "v5_5_scene_ranker.npz"
 V51_SHA256 = "75fe22e896bb19cd08681778d098c7cfdba046b27cf1754b82ab75361e6fdbb2"
 
 
@@ -38,6 +39,8 @@ def stage(root: Path, models_dir: Path, resnet18: Path) -> None:
         pending = Path(staging)
         for name, expected in assets.items():
             source = resnet18 if name == RESNET18 else models_dir / name
+            if name == V55 and not source.exists():
+                source = package_models / name
             if not source.is_file():
                 raise ValueError(f"Missing local Studio model {source}")
             shutil.copyfile(source, pending / name)
@@ -48,7 +51,9 @@ def stage(root: Path, models_dir: Path, resnet18: Path) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--models-dir", type=Path, required=True, help="Local V5.5 and pose models")
+    parser.add_argument(
+        "--models-dir", type=Path, required=True, help="Local pose and optional ranker weights"
+    )
     parser.add_argument("--resnet18", type=Path, required=True, help="Local ResNet18 weight file")
     args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]

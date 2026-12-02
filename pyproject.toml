@@ -16,6 +16,7 @@ dependencies = [
     "opencv-python-headless>=4.13,<5",
     "Pillow>=11",
     "qrcode>=8.2,<9",
+    "requests>=2.32,<3",
     "torch>=2.8",
     "torchvision>=0.23",
     "uvicorn[standard]>=0.38,<1",
@@ -45,6 +46,7 @@ train = [
 [project.scripts]
 pingpong-highlight = "pingpong_highlight.cli:main"
 highlightcraft-preannotate = "pingpong_highlight.preannotate:main"
+highlightcraft-verify-production = "pingpong_highlight.verify_production_e2e:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/pingpong_highlight"]
@@ -57,6 +59,9 @@ artifacts = [
 
 [tool.hatch.build.targets.wheel.hooks.custom]
 path = "scripts/stage_studio_models.py"
+
+[tool.hatch.build.targets.wheel.force-include]
+"tools/verify_production_e2e.py" = "pingpong_highlight/verify_production_e2e.py"
 
 [tool.pytest.ini_options]
 addopts = "-q"
