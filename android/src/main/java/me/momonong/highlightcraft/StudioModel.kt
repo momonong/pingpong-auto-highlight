@@ -49,6 +49,7 @@ internal data class Film(
     val archive: CraftDriveArchive? = null,
     val archiveUploadId: String? = null,
     val highlights: List<HighlightVideo> = emptyList(),
+    val technical: MatchTechnicalData? = null,
 )
 
 internal data class StudioState(
@@ -147,7 +148,8 @@ private fun jobFilm(j: CraftJob): Film {
             else -> j.stage?.let { "主機回報的階段為 $it。" } ?: "主機正在處理這支影片。"
         }, j.progress.toFloat().coerceIn(0f, 1f), action = Action.Workspace, error = j.status == "failed",
         playable = j.previewFilename != null, stage = stage, archive = j.driveArchive,
-        archiveUploadId = j.uploadId, highlights = j.videos.filter { it.kind != HighlightKind.Other })
+        archiveUploadId = j.uploadId, highlights = j.videos.filter { it.kind != HighlightKind.Other },
+        technical = j.technical)
 }
 
 private fun driveFilm(d: CraftImport): Film {

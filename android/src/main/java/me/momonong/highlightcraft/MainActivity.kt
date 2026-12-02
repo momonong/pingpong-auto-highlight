@@ -86,7 +86,7 @@ class MainActivity : ComponentActivity() {
                     submit = { id -> askNotifications(); studio.submit(id) },
                     submitBatch = { ids -> askNotifications(); studio.submitAll(ids) },
                     retryArchive = studio::retryArchive,
-                    openArchive = { id -> openWorkspace("https://drive.google.com/file/d/$id/view") },
+                    openArchive = ::openWorkspace,
                     remove = studio::removeDraft, discard = studio::discard, transfer = { id, pause ->
                         if (!pause) askNotifications()
                         studio.transfer(id, pause)
