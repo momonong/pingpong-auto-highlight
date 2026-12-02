@@ -2,9 +2,11 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
+from math import fsum, isfinite
 
 import numpy as np
 
+from pingpong_highlight.config import DEFAULT_CLIP_POST_ROLL_SECONDS, DEFAULT_CLIP_PRE_ROLL_SECONDS
 from pingpong_highlight.pipeline.models import (
     AudioFeatures,
     ImpactEvent,
@@ -13,6 +15,12 @@ from pingpong_highlight.pipeline.models import (
     PointCandidate,
     PointDetection,
 )
+
+_ACTIVE_MOTION_SCORE = 0.75
+_LINGERING_MOTION_SCORE = 0.60
+_LEGACY_POST_ROLL_SECONDS = 1.5
+_SETTLE_CONTEXT_SECONDS = 1.2
+_MAX_MOTION_EXTENSION_SECONDS = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,8 +31,8 @@ class DetectionConfig:
     maximum_impact_gap: float = 1.45
     minimum_point_span: float = 0.5
     maximum_point_span: float = 18.0
-    pre_roll: float = 1.5
-    post_roll: float = 1.5
+    pre_roll: float = DEFAULT_CLIP_PRE_ROLL_SECONDS
+    post_roll: float = DEFAULT_CLIP_POST_ROLL_SECONDS
     minimum_point_score_ratio: float = 0.87
     max_points: int | None = None
     target_reel_duration: float = 55.0
@@ -36,6 +44,10 @@ class DetectionConfig:
             raise ValueError("max_points must be positive or None")
         if self.target_reel_duration <= 0:
             raise ValueError("target_reel_duration must be positive")
+        if not isfinite(self.pre_roll) or self.pre_roll < 0:
+            raise ValueError("pre_roll must be finite and nonnegative")
+        if not isfinite(self.post_roll) or self.post_roll < 0:
+            raise ValueError("post_roll must be finite and nonnegative")
 
 
 def _motion_level(motion: MotionFeatures, start: float, end: float) -> float:
@@ -110,7 +122,7 @@ def _motion_candidates(
 ) -> list[PointCandidate]:
     if motion.scores.size == 0:
         return []
-    active_indices = np.flatnonzero(motion.scores >= 0.75)
+    active_indices = np.flatnonzero(motion.scores >= _ACTIVE_MOTION_SCORE)
     if active_indices.size == 0:
         return []
 
@@ -146,57 +158,93 @@ def _motion_candidates(
     return candidates
 
 
+def _observed_tail_end(candidate: PointCandidate, motion: MotionFeatures) -> float:
+    """Estimate where ongoing motion around the previous cut has room to settle."""
+    old_end = candidate.end + _LEGACY_POST_ROLL_SECONDS
+    first_after = int(motion.times.searchsorted(old_end))
+    active = slice(first_after - 1, first_after + 2)
+    if first_after < 1 or first_after + 1 >= motion.times.size:
+        return old_end
+    if motion.times[first_after + 1] - motion.times[first_after - 1] > 0.5:
+        return old_end
+    # Follow-through can be weaker than the sustained activity used to detect
+    # a point, but must span the previous cut across consecutive samples.
+    if not np.all(motion.scores[active] >= _LINGERING_MOTION_SCORE):
+        return old_end
+
+    limit = old_end + _MAX_MOTION_EXTENSION_SECONDS
+    stop = motion.times.searchsorted(limit, side="right")
+    quiet = np.flatnonzero(motion.scores[first_after:stop] < _LINGERING_MOTION_SCORE)
+    if quiet.size:
+        return float(motion.times[first_after + quiet[0]])
+    return min(limit, float(motion.times[-1]))
+
+
+def _clip_bounds(
+    duration: float,
+    ordered: list[PointCandidate],
+    config: DetectionConfig,
+    motion: MotionFeatures | None,
+) -> list[tuple[float, float]]:
+    bounds: list[tuple[float, float]] = []
+    for candidate in ordered:
+        start = max(0.0, candidate.start - config.pre_roll)
+        end = candidate.end + config.post_roll
+        if (
+            motion is not None
+            and candidate.impact_count
+            and config.post_roll >= DEFAULT_CLIP_POST_ROLL_SECONDS
+        ):
+            end = max(end, _observed_tail_end(candidate, motion) + _SETTLE_CONTEXT_SECONDS)
+        bounds.append((start, min(end, duration)))
+
+    # Divide only overlapping context. Keep both cores and every available part
+    # of the gap covered by the two requested intervals, with no repeated frames.
+    for index in range(len(ordered) - 1):
+        left_start, left_end = bounds[index]
+        right_start, right_end = bounds[index + 1]
+        if left_end > right_start:
+            midpoint = (ordered[index].end + ordered[index + 1].start) / 2
+            divider = min(left_end, max(right_start, midpoint))
+            bounds[index] = (left_start, divider)
+            bounds[index + 1] = (divider, right_end)
+
+    return [(round(start, 3), min(duration, round(end, 3))) for start, end in bounds]
+
+
 def _pad_candidates(
     duration: float,
     candidates: list[PointCandidate],
     config: DetectionConfig,
+    motion: MotionFeatures,
 ) -> list[Point]:
     ordered = sorted(candidates, key=lambda candidate: candidate.start)
+    bounds = _clip_bounds(duration, ordered, config, motion)
     points: list[Point] = []
-    for index, candidate in enumerate(ordered):
-        start = max(0.0, candidate.start - config.pre_roll)
-        end = min(duration, candidate.end + config.post_roll)
-
-        # Neighbouring points may be close together. Divide the quiet gap instead of
-        # duplicating the next serve or previous reaction in both exported clips.
-        if index:
-            divider = (ordered[index - 1].end + candidate.start) / 2
-            start = max(start, divider)
-        if index + 1 < len(ordered):
-            divider = (candidate.end + ordered[index + 1].start) / 2
-            end = min(end, divider)
+    for candidate, (start, end) in zip(ordered, bounds, strict=True):
         if end <= start:
             continue
         points.append(
             Point(
-                start=round(start, 3),
-                end=round(end, 3),
+                start=start,
+                end=end,
                 score=round(candidate.score, 3),
                 impact_count=candidate.impact_count,
                 motion_score=round(candidate.motion_score, 3),
                 reason=candidate.reason,
                 rally_start=round(candidate.start, 3),
-                rally_end=round(candidate.end, 3),
+                rally_end=min(duration, round(candidate.end, 3)),
                 rank=candidate.rank or 0,
             )
         )
     return points
 
 
-def _candidate_clip_duration(
-    duration: float,
-    candidate: PointCandidate,
-    config: DetectionConfig,
-) -> float:
-    start = max(0.0, candidate.start - config.pre_roll)
-    end = min(duration, candidate.end + config.post_roll)
-    return max(0.0, end - start)
-
-
 def _select_candidates(
     duration: float,
     candidates: list[PointCandidate],
     config: DetectionConfig,
+    motion: MotionFeatures | None = None,
 ) -> tuple[list[PointCandidate], list[PointCandidate], float | None]:
     if not candidates:
         return [], [], None
@@ -226,20 +274,23 @@ def _select_candidates(
     )
 
     selected_indices: list[int] = []
-    reel_duration = 0.0
     for index in ranked_indices:
         if config.max_points is not None and len(selected_indices) >= config.max_points:
             decisions[index] = "point-cap"
             continue
 
-        added_duration = _candidate_clip_duration(duration, candidates[index], config)
-        if reel_duration + added_duration > config.target_reel_duration:
+        proposed = sorted(
+            (candidates[i] for i in (*selected_indices, index)),
+            key=lambda candidate: candidate.start,
+        )
+        bounds = _clip_bounds(duration, proposed, config, motion)
+        durations = [end - start for start, end in bounds]
+        if min(durations) <= 0 or fsum(durations) - config.target_reel_duration > 1e-9:
             decisions[index] = "duration-budget"
             continue
 
         decisions[index] = "selected"
         selected_indices.append(index)
-        reel_duration += added_duration
 
     rank_by_index = {index: rank for rank, index in enumerate(selected_indices, start=1)}
     decided_candidates = [
@@ -276,8 +327,9 @@ def detect_points(
         duration,
         raw_candidates,
         config,
+        motion,
     )
-    points = _pad_candidates(duration, selected_candidates, config)
+    points = _pad_candidates(duration, selected_candidates, config, motion)
     return PointDetection(
         candidates=candidates,
         points=points,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import wave
@@ -10,6 +11,7 @@ import pytest
 
 import pingpong_highlight.pipeline.processor as processor_module
 from pingpong_highlight.config import Settings
+from pingpong_highlight.pipeline.media import probe_media
 from pingpong_highlight.pipeline.models import AudioFeatures, MediaInfo, MotionFeatures
 from pingpong_highlight.pipeline.processor import HighlightProcessor
 
@@ -83,14 +85,33 @@ def test_end_to_end_signal_fusion_pipeline(tmp_path: Path) -> None:
     assert result["editing"]["layout"] == "source-aspect"
     assert result["editing"]["width"] == 480
     assert result["editing"]["height"] == 270
-    assert result["editing"]["clip_pre_roll_seconds"] == 1.5
-    assert result["editing"]["clip_post_roll_seconds"] == 1.5
+    assert result["editing"]["clip_pre_roll_seconds"] == 3.0
+    assert result["editing"]["clip_post_roll_seconds"] == 2.7
     assert result["editing"]["transition"] == "hard-cut"
     assert result["editing"]["transition_seconds"] == 0.0
     assert result["editing"]["target_reel_seconds"] == 10.0
     assert result["editing"]["final_point_fades_out"] is False
-    assert (output / "best_points_reel.mp4").is_file()
-    assert (output / "analysis.json").is_file()
+    assert json.loads((output / "analysis.json").read_text(encoding="utf-8")) == result
+    points = result["points"]
+    assert points[0]["clip_start"] == 0
+    assert points[0]["pre_context_seconds"] == points[0]["rally_start"]
+    assert points[-1]["post_context_seconds"] == 2.7
+
+    point_files = [record for record in result["files"] if record["kind"] == "point"]
+    assert len(point_files) == len(points)
+    expected_durations = {
+        record["name"]: point["duration"] for record, point in zip(point_files, points, strict=True)
+    }
+    expected_durations["best_points_reel.mp4"] = sum(point["duration"] for point in points)
+    for filename, duration in expected_durations.items():
+        clip = output / filename
+        clip_media = probe_media(clip)
+        assert clip_media.has_audio
+        assert clip_media.duration == pytest.approx(duration, abs=2 / clip_media.fps)
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-xerror", "-i", str(clip), "-f", "null", "-"],
+            check=True,
+        )
 
 
 def test_pipeline_completes_with_analysis_when_no_candidates_exist(
