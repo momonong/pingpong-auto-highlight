@@ -10,11 +10,16 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Surface
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -24,7 +29,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -37,7 +44,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,7 +58,19 @@ internal sealed interface UpdateState {
     data object Installed : UpdateState
     data object Unpublished : UpdateState
     data class Available(val release: UpdateRelease) : UpdateState
-    data class Downloading(val release: UpdateRelease) : UpdateState
+    data class Downloading(
+        val release: UpdateRelease,
+        val bytes: StateFlow<Long>,
+        val session: CraftSession?,
+        val automaticRetry: Boolean,
+    ) : UpdateState
+    data class SignInRequired(
+        val release: UpdateRelease,
+        val message: String,
+        val rejected: CraftSession?,
+        val automaticRetryUsed: Boolean,
+        val waiting: Boolean = false,
+    ) : UpdateState
     data class Failed(val message: String) : UpdateState
     data class Ready(
         val apk: VerifiedUpdate,
@@ -65,18 +86,21 @@ internal enum class UpdateSystemAction { PREPARING, SETTINGS, INSTALLER }
 internal class UpdateViewModel(
     application: Application,
     private val savedState: SavedStateHandle,
-    private val readRelease: suspend () -> UpdateRelease?,
+    private val client: UpdateClient = UpdateClient(application.packageName),
+    private val isCurrentSession: (CraftSession) -> Boolean = SessionStore(application)::isCurrent,
+    private val readRelease: suspend () -> UpdateRelease? = client::check,
 ) : AndroidViewModel(application) {
     constructor(application: Application, savedState: SavedStateHandle) :
-        this(application, savedState, UpdateClient(application.packageName)::check)
+        this(application, savedState, client = UpdateClient(application.packageName))
 
     constructor(application: Application, readRelease: suspend () -> UpdateRelease?) :
-        this(application, SavedStateHandle(), readRelease)
+        this(application, SavedStateHandle(), readRelease = readRelease)
 
     private val installer = UpdateInstaller(application)
     private val cache = UpdatePackageStore(application.cacheDir, installer::verify)
     private val packageName = application.packageName
     private val state = MutableStateFlow(restorePending())
+    private var downloadJob: Job? = null
     val status = state.asStateFlow()
 
     init {
@@ -104,29 +128,101 @@ internal class UpdateViewModel(
         return UpdateState.Ready(VerifiedUpdate(release, file), installer.canInstall(), pending = action)
     }
 
-    fun check() = work(UpdateState.Checking) {
-        val release = readRelease()
-        when {
-            release == null -> UpdateState.Unpublished
-            release.versionCode <= BuildConfig.VERSION_CODE -> UpdateState.Current
-            else -> UpdateState.Available(release)
+    fun check() {
+        work(UpdateState.Checking) {
+            val release = readRelease()
+            when {
+                release == null -> UpdateState.Unpublished
+                release.versionCode <= BuildConfig.VERSION_CODE -> UpdateState.Current
+                else -> UpdateState.Available(release)
+            }
         }
     }
 
-    fun download(release: UpdateRelease) = work(UpdateState.Downloading(release), onComplete = ::requestInstallation) {
-        val apk = UpdateClient(packageName).download(release, cache)
-        UpdateState.Ready(apk, installer.canInstall())
+    fun download(release: UpdateRelease, session: CraftSession?) {
+        if ((state.value as? UpdateState.Available)?.release != release) return
+        download(release, session, automaticRetry = false)
     }
 
-    private fun work(busy: UpdateState, onComplete: () -> Unit = {}, block: suspend () -> UpdateState) {
+    private fun download(release: UpdateRelease, session: CraftSession?, automaticRetry: Boolean) {
+        val bytes = MutableStateFlow(0L)
+        val downloading = UpdateState.Downloading(release, bytes.asStateFlow(), session, automaticRetry)
+        downloadJob = work(downloading, onComplete = ::requestInstallation) {
+            val login = requireUpdateSession(session)
+            requireCurrentLogin(login)
+            val apk = client.download(release, cache, login) { received ->
+                if (received * 100 / release.sizeBytes > bytes.value * 100 / release.sizeBytes) {
+                    bytes.value = received
+                }
+            }
+            try {
+                requireCurrentLogin(login)
+                UpdateState.Ready(apk, installer.canInstall())
+            } catch (error: Exception) {
+                apk.file.delete()
+                throw error
+            }
+        }
+    }
+
+    private suspend fun requireCurrentLogin(session: CraftSession) {
+        if (!withContext(Dispatchers.IO) { isCurrentSession(session) }) {
+            throw UpdateSignInRequired("工作區登入已變更，請登入官方剪輯工作區後再試。")
+        }
+    }
+
+    fun beginReauthentication(session: CraftSession?): Boolean {
+        val required = state.value as? UpdateState.SignInRequired ?: return false
+        if (session != null && session.isFreshUpdateLogin(required.rejected)) {
+            resumeAfterLogin(required, session)
+            return false
+        }
+        state.value = required.copy(waiting = true)
+        return true
+    }
+
+    fun cancelReauthentication() {
+        val required = state.value as? UpdateState.SignInRequired ?: return
+        if (required.waiting) state.value = required.copy(waiting = false)
+    }
+
+    fun onWorkspaceSessionChanged(session: CraftSession?): Boolean {
         val current = state.value
-        if (current == UpdateState.Checking || current is UpdateState.Downloading || current is UpdateState.Ready) return
+        if (current is UpdateState.Downloading && current.session != null &&
+            session?.sameLogin(current.session) != true) {
+            downloadJob?.cancel()
+            state.value = current.signInRequired("工作區登入已變更，下載已停止。")
+            return false
+        }
+        if (current !is UpdateState.SignInRequired || !current.waiting ||
+            session == null || !session.isFreshUpdateLogin(current.rejected)) return false
+        resumeAfterLogin(current, session)
+        return true
+    }
+
+    private fun resumeAfterLogin(required: UpdateState.SignInRequired, session: CraftSession) {
+        if (required.automaticRetryUsed) {
+            state.value = UpdateState.Available(required.release)
+        } else {
+            download(required.release, session, automaticRetry = true)
+        }
+    }
+
+    private fun UpdateState.Downloading.signInRequired(message: String) =
+        UpdateState.SignInRequired(release, message, session?.takeIf { it.isOfficialUpdateWorkspace }, automaticRetry)
+
+    private fun work(busy: UpdateState, onComplete: () -> Unit = {}, block: suspend () -> UpdateState): Job? {
+        val current = state.value
+        if (current == UpdateState.Checking || current is UpdateState.Downloading || current is UpdateState.Ready) return null
         state.value = busy
-        viewModelScope.launch {
+        return viewModelScope.launch {
             state.value = try {
                 block()
             } catch (error: CancellationException) {
                 throw error
+            } catch (error: UpdateSignInRequired) {
+                if (busy is UpdateState.Downloading) busy.signInRequired(error.message.orEmpty())
+                else UpdateState.Failed(error.message.orEmpty())
             } catch (error: UpdateFailure) {
                 UpdateState.Failed(error.message.orEmpty())
             } catch (_: IOException) {
@@ -253,14 +349,17 @@ internal fun installationNotice(resultCode: Int, result: Intent?): String? {
 }
 
 @Composable
-internal fun UpdateSection(updater: UpdateViewModel = viewModel(), compact: Boolean = false) {
+internal fun UpdateSection(updater: UpdateViewModel = viewModel(), compact: Boolean = false, session: CraftSession? = null) {
     var open by rememberSaveable { mutableStateOf(false) }
     UpdateTrigger(compact) { open = true; updater.openPrompt() }
-    UpdatePrompt(updater, open) { open = false }
+    UpdatePrompt(updater, open, session) { open = false }
 }
 
 internal fun UpdateViewModel.openPrompt() {
-    if (status.value !is UpdateState.Ready && status.value !is UpdateState.Available) check()
+    when (status.value) {
+        is UpdateState.Ready, is UpdateState.Available, is UpdateState.SignInRequired -> Unit
+        else -> check()
+    }
 }
 
 @Composable
@@ -271,7 +370,14 @@ internal fun UpdateTrigger(compact: Boolean, open: () -> Unit) {
 }
 
 @Composable
-internal fun UpdatePrompt(updater: UpdateViewModel, open: Boolean, close: () -> Unit) {
+internal fun UpdatePrompt(
+    updater: UpdateViewModel,
+    open: Boolean,
+    session: CraftSession? = null,
+    onReauthenticate: ((CraftSession?) -> Unit)? = null,
+    onResumeUpdate: (() -> Unit)? = null,
+    close: () -> Unit,
+) {
     val current by updater.status.collectAsStateWithLifecycle()
     val system = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         updater.onSystemReturn(it.resultCode, it.data)
@@ -286,19 +392,27 @@ internal fun UpdatePrompt(updater: UpdateViewModel, open: Boolean, close: () -> 
             updater.onLaunchFailure(failure)
         }
     }
+    val waitingForLogin = (current as? UpdateState.SignInRequired)?.waiting == true
+    LaunchedEffect(session, waitingForLogin) {
+        if (updater.onWorkspaceSessionChanged(session)) onResumeUpdate?.invoke()
+    }
     if (!open) return
     val state = current
     val installing = state is UpdateState.Downloading || state is UpdateState.Ready && state.pending != null
+    val release = when (state) {
+        is UpdateState.Available -> state.release
+        is UpdateState.Downloading -> state.release
+        is UpdateState.SignInRequired -> state.release
+        is UpdateState.Ready -> state.apk.release
+        else -> null
+    }
     val message = when (state) {
         UpdateState.Idle, UpdateState.Checking -> "正在檢查官方更新…"
         UpdateState.Unpublished -> "官方更新尚未提供。"
         UpdateState.Current -> "目前已是最新發布版本。"
         UpdateState.Installed -> "Android 已完成安裝。"
-        is UpdateState.Available -> {
-            val build = if (state.release.versionName == BuildConfig.VERSION_NAME) " · 版本代碼 ${state.release.versionCode}" else ""
-            "新版 ${state.release.versionName}$build 可下載（${byteLabel(state.release.sizeBytes)}）。"
-        }
-        is UpdateState.Downloading -> "正在下載並驗證 ${state.release.versionName}…"
+        is UpdateState.Available, is UpdateState.Downloading -> null
+        is UpdateState.SignInRequired -> state.message
         is UpdateState.Failed -> state.message
         is UpdateState.Ready -> state.notice ?: when {
             state.pending == UpdateSystemAction.PREPARING -> "正在核對安裝檔與簽章…"
@@ -306,22 +420,74 @@ internal fun UpdatePrompt(updater: UpdateViewModel, open: Boolean, close: () -> 
             else -> "已驗證版本 ${state.apk.release.versionName}。首次安裝需允許 HighlightCraft 安裝更新。"
         }
     }
-    AlertDialog(onDismissRequest = { if (!installing) close() }, title = { Text("版本更新") }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("目前版本 ${BuildConfig.VERSION_NAME} · 版本代碼 ${BuildConfig.VERSION_CODE}",
-                style = MaterialTheme.typography.titleMedium)
-            Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            if (state == UpdateState.Checking || state is UpdateState.Downloading ||
+    AlertDialog(onDismissRequest = { if (!installing) close() }, title = {
+        Text(release?.let { "發現新版本 ${it.versionName} (Build ${it.versionCode})" } ?: "版本更新",
+            Modifier.semantics { heading() })
+    }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("目前版本 ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.bodyMedium)
+                if (state is UpdateState.Available) {
+                    Text("下載大小 ${byteLabel(state.release.sizeBytes)}", style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            if (state is UpdateState.Available && state.release.releaseNotes.isNotEmpty()) {
+                UpdateNotes(state.release.releaseNotes)
+            }
+            if (message != null) {
+                Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                    color = if (state is UpdateState.Failed || state is UpdateState.SignInRequired) {
+                        MaterialTheme.colorScheme.error
+                    } else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            if (state is UpdateState.Downloading) UpdateDownloadProgress(state)
+            if (state == UpdateState.Checking ||
                 state is UpdateState.Ready && state.pending == UpdateSystemAction.PREPARING
             ) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
     }, confirmButton = {
         when (state) {
-            is UpdateState.Available -> Button(onClick = { updater.download(state.release) }) { Text("下載更新") }
+            is UpdateState.Available -> Button(onClick = { updater.download(state.release, session) }) { Text("立即更新") }
+            is UpdateState.SignInRequired -> if (onReauthenticate != null) {
+                Button(onClick = {
+                    if (updater.beginReauthentication(session)) onReauthenticate(state.rejected)
+                }) { Text(if (state.rejected == null) "登入工作區" else "重新登入") }
+            }
             is UpdateState.Failed -> Button(onClick = updater::check) { Text("重試") }
             is UpdateState.Ready -> Button(onClick = { updater.requestInstallation() },
                 enabled = state.pending == null) { Text(if (state.allowed) "安裝更新" else "允許安裝") }
             else -> Unit
         }
     }, dismissButton = { TextButton(onClick = close, enabled = !installing) { Text("關閉") } })
+}
+
+@Composable
+private fun UpdateNotes(notes: List<String>) {
+    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("本次更新", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+            for (note in notes) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("•", Modifier.clearAndSetSemantics {}, color = MaterialTheme.colorScheme.primary)
+                    Text(note, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateDownloadProgress(state: UpdateState.Downloading) {
+    val bytes by state.bytes.collectAsStateWithLifecycle()
+    val total = state.release.sizeBytes
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(if (bytes >= total) "正在驗證更新檔與簽章…" else "正在下載更新…",
+            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        LinearProgressIndicator(
+            progress = { (bytes.toFloat() / total).coerceIn(0f, 1f) },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "更新下載進度" },
+        )
+        Text("${byteLabel(bytes)} / ${byteLabel(total)}", style = MaterialTheme.typography.bodySmall)
+    }
 }

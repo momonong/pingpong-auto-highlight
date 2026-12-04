@@ -34,19 +34,23 @@ import kotlinx.coroutines.withContext
 private val light = lightColorScheme(
     primary = Color(0xff172025), onPrimary = Color.White, secondary = Color(0xff1d5fbf), onSecondary = Color.White,
     secondaryContainer = Color(0xffe0ebfa), onSecondaryContainer = Color(0xff102c51),
+    tertiary = Color(0xff236345), onTertiary = Color.White,
     background = Color(0xfff5f5f2), surface = Color(0xfff5f5f2), surfaceContainerLowest = Color.White,
-    surfaceContainer = Color(0xffeaece9), surfaceContainerHigh = Color(0xffe1e5e2),
+    surfaceContainerLow = Color(0xfff0f1ee), surfaceContainer = Color(0xffeaece9),
+    surfaceContainerHigh = Color(0xffe1e5e2), surfaceContainerHighest = Color(0xffd8ddda),
     surfaceVariant = Color(0xffe8ebe9), onSurface = Color(0xff172025), onBackground = Color(0xff172025),
     onSurfaceVariant = Color(0xff515d61), outline = Color(0xff778387), outlineVariant = Color(0xffd6dad7),
     error = Color(0xff9d2c21), errorContainer = Color(0xffffe7e2), onErrorContainer = Color(0xff65190f),
 )
 private val dark = darkColorScheme(
-    primary = Color(0xffe7edec), onPrimary = Color(0xff152021), secondary = Color(0xff95bdff), onSecondary = Color(0xff112d50),
-    secondaryContainer = Color(0xff233650), onSecondaryContainer = Color(0xffd9e8ff),
-    background = Color(0xff151918), surface = Color(0xff151918), surfaceContainerLowest = Color(0xff1c211f),
-    surfaceContainer = Color(0xff252b29), surfaceContainerHigh = Color(0xff363e3b),
-    surfaceVariant = Color(0xff303735), onSurface = Color(0xffecf0ed), onBackground = Color(0xffecf0ed),
-    onSurfaceVariant = Color(0xffb9c4c0), outline = Color(0xff8b9791), outlineVariant = Color(0xff3b4540),
+    primary = Color(0xffedf1ee), onPrimary = Color(0xff18201d), secondary = Color(0xffa9caff), onSecondary = Color(0xff112d50),
+    secondaryContainer = Color(0xff29405c), onSecondaryContainer = Color(0xffecf3ff),
+    tertiary = Color(0xff9defbd), onTertiary = Color(0xff153a28),
+    background = Color(0xff101312), surface = Color(0xff101312), surfaceContainerLowest = Color(0xff151816),
+    surfaceContainerLow = Color(0xff1b201d), surfaceContainer = Color(0xff252c28),
+    surfaceContainerHigh = Color(0xff323a35), surfaceContainerHighest = Color(0xff3c4740),
+    surfaceVariant = Color(0xff303735), onSurface = Color(0xfff2f5f3), onBackground = Color(0xfff2f5f3),
+    onSurfaceVariant = Color(0xffc6d0ca), outline = Color(0xffa1aea5), outlineVariant = Color(0xff56615a),
     error = Color(0xffffb4a5), errorContainer = Color(0xff502820), onErrorContainer = Color(0xffffdad4),
 )
 

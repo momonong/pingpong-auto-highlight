@@ -42,7 +42,7 @@ RUN python -m pip install --no-cache-dir --no-deps /tmp/wheels/*.whl \
     && mkdir -p /data \
     && chown pingpong:pingpong /data
 
-ARG APP_VERSION=1.8.1
+ARG APP_VERSION=1.8.2
 ARG VCS_REF=unknown
 
 LABEL org.opencontainers.image.title="Ping-Pong Auto Highlight" \

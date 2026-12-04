@@ -15,7 +15,9 @@ internal const val MAX_UPDATE_METADATA_BYTES = 8 * 1024
 internal const val MAX_UPDATE_APK_BYTES = 128L * 1024 * 1024
 internal const val UPDATE_APK_MIME_TYPE = "application/vnd.android.package-archive"
 
-internal class UpdateFailure(message: String) : IOException(message)
+internal open class UpdateFailure(message: String) : IOException(message)
+
+internal class UpdateSignInRequired(message: String) : UpdateFailure(message)
 
 internal class UpdateEndpoints(base: String) {
     private val directory: String
@@ -36,6 +38,7 @@ internal class UpdateEndpoints(base: String) {
     }
 
     val latest get() = "$directory/latest.json"
+    val latestV2 get() = "$directory/latest-v2.json"
 
     fun apk(versionCode: Int): String = "$directory/highlightcraft-$versionCode.apk"
 }
@@ -46,17 +49,32 @@ internal data class UpdateRelease(
     val versionName: String,
     val sizeBytes: Long,
     val sha256: String,
+    val releaseNotes: List<String> = emptyList(),
 )
 
 internal fun parseUpdateRelease(bytes: ByteArray, packageName: String): UpdateRelease {
     val invalid = UpdateFailure("更新資訊格式有誤，請稍後再試。")
     val fields = mutableMapOf<String, String>()
+    val notes = mutableListOf<String>()
     try {
         JsonReader(bytes.decodeToString(throwOnInvalidSequence = true).reader()).use { reader ->
             reader.strictness = Strictness.STRICT
             reader.beginObject()
             while (reader.hasNext()) {
                 val field = reader.nextName()
+                if (field == "releaseNotes") {
+                    if (notes.isNotEmpty() || reader.peek() != JsonToken.BEGIN_ARRAY) throw invalid
+                    reader.beginArray()
+                    while (reader.hasNext()) {
+                        if (notes.size == 8 || reader.peek() != JsonToken.STRING) throw invalid
+                        val note = reader.nextString()
+                        if (!note.isUpdateDisplayText()) throw invalid
+                        notes += note.trim()
+                    }
+                    reader.endArray()
+                    if (notes.isEmpty()) throw invalid
+                    continue
+                }
                 val token = when (field) {
                     "versionCode", "sizeBytes" -> JsonToken.NUMBER
                     "packageName", "versionName", "sha256" -> JsonToken.STRING
@@ -78,18 +96,23 @@ internal fun parseUpdateRelease(bytes: ByteArray, packageName: String): UpdateRe
         throw UpdateFailure("發布資訊的套件名稱與此 App 不符。")
     }
     val versionCode = fields["versionCode"]?.toIntOrNull()?.takeIf { it > 0 } ?: throw invalid
-    val versionName = fields["versionName"]?.takeIf { name ->
-        name.isNotBlank() && name.length <= 64 && name.codePoints().noneMatch {
-            Character.isISOControl(it) || Character.getType(it) in
-                listOf(Character.FORMAT.toInt(), Character.SURROGATE.toInt())
-        }
-    } ?: throw invalid
+    val versionName = fields["versionName"]?.takeIf { it.length <= 64 && it.isUpdateDisplayText() } ?: throw invalid
     val size = fields["sizeBytes"]?.toLongOrNull()?.takeIf { it in 1..MAX_UPDATE_APK_BYTES } ?: throw invalid
     val digest = fields["sha256"]?.takeIf { Regex("[0-9a-fA-F]{64}").matches(it) } ?: throw invalid
-    return UpdateRelease(packageName, versionCode, versionName, size, digest.lowercase())
+    return UpdateRelease(packageName, versionCode, versionName, size, digest.lowercase(), notes.toList())
 }
 
-internal fun verifyUpdateBytes(input: InputStream, release: UpdateRelease, output: OutputStream? = null) {
+private fun String.isUpdateDisplayText(): Boolean = isNotBlank() && codePoints().noneMatch {
+    Character.isISOControl(it) || Character.getType(it) == Character.FORMAT.toInt() ||
+        Character.getType(it) == Character.SURROGATE.toInt()
+}
+
+internal fun verifyUpdateBytes(
+    input: InputStream,
+    release: UpdateRelease,
+    output: OutputStream? = null,
+    onProgress: (Long) -> Unit = {},
+) {
     if (release.sizeBytes !in 1..MAX_UPDATE_APK_BYTES) throw UpdateFailure("更新檔案大小超過限制。")
     val hash = MessageDigest.getInstance("SHA-256")
     val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
@@ -101,6 +124,7 @@ internal fun verifyUpdateBytes(input: InputStream, release: UpdateRelease, outpu
         if (size > release.sizeBytes) throw UpdateFailure("更新檔案大小與發布資訊不符。")
         hash.update(buffer, 0, count)
         output?.write(buffer, 0, count)
+        onProgress(size)
     }
     if (size != release.sizeBytes) throw UpdateFailure("更新檔案大小與發布資訊不符。")
     if (hash.digest().updateHex() != release.sha256) throw UpdateFailure("更新檔案的 SHA-256 校驗失敗。")

@@ -27,8 +27,10 @@ async function showMobileRelease() {
     if (!apk) throw new Error("Invalid APK location");
     for (const node of nodes) {
       const link = node.querySelector("[data-mobile-download]");
-      link.href = apk;
-      link.hidden = false;
+      if (link) {
+        link.href = apk;
+        link.hidden = false;
+      }
       setText(node.querySelector("[data-mobile-version]"), "desktop.mobileVersion", {
         version: release.versionName.trim(),
       });

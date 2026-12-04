@@ -1,5 +1,6 @@
 package me.momonong.highlightcraft
 
+import android.media.MediaPlayer
 import android.widget.MediaController
 import android.widget.VideoView
 import androidx.compose.foundation.background
@@ -17,6 +18,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.autofill.ContentType
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -35,6 +37,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 @Composable internal fun OriginalSelection(films: List<Film>, submitLabel: String, close: () -> Unit, save: (List<String>) -> Unit) {
     var selected by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
@@ -178,9 +181,13 @@ import kotlinx.coroutines.CancellationException
         dismissButton={TextButton(onClick={ remove=false }) { Text("取消") }})
 }
 
-@Composable internal fun SettingsPane(state: StudioState, act: StudioActions, openUpdate: () -> Unit) {
-    var address by rememberSaveable(state.address) { mutableStateOf(state.address) }
-    var useWorkspace by rememberSaveable { mutableStateOf(state.cloudChallenge == null) }
+@Composable internal fun SettingsPane(state: StudioState, act: StudioActions, openUpdate: () -> Unit, officialUpdateLogin: Boolean = false) {
+    var address by rememberSaveable(state.address, officialUpdateLogin) {
+        mutableStateOf(if (officialUpdateLogin) CraftApi.DEFAULT_BASE else state.address)
+    }
+    var useWorkspace by rememberSaveable(officialUpdateLogin) {
+        mutableStateOf(officialUpdateLogin || state.cloudChallenge == null)
+    }
     var username by rememberSaveable(useWorkspace) { mutableStateOf("") }
     var password by remember(useWorkspace) { mutableStateOf("") }
     var signingOut by rememberSaveable { mutableStateOf(false) }
@@ -189,7 +196,7 @@ import kotlinx.coroutines.CancellationException
         Column(Modifier.widthIn(max=620.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=22.dp,vertical=14.dp),
             verticalArrangement=Arrangement.spacedBy(14.dp)) {
             Text("設定",Modifier.semantics { heading() },style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.SemiBold)
-            SectionTitle(if (useWorkspace || session != null && session.cloud == null) "工作區帳號" else "pCloud 帳號")
+            SectionTitle(if (session?.cloud != null || session == null && !useWorkspace) "pCloud 帳號" else "工作區帳號")
             if (session == null) {
                 Subtext(if (useWorkspace) "使用和 HighlightCraft 桌面版相同的帳號與密碼。" else "選擇 pCloud 上傳時，原片會存到 $CLOUD_FOLDER_LABEL。")
                 if (state.cloudChallenge != null && !useWorkspace) {
@@ -197,7 +204,7 @@ import kotlinx.coroutines.CancellationException
                 } else {
                     if (useWorkspace) OutlinedTextField(value=address,onValueChange={address=it},label={Text("工作區網址")},
                         modifier=Modifier.fillMaxWidth(),singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri),
-                        enabled=!state.connecting)
+                        enabled=!state.connecting,readOnly=officialUpdateLogin)
                     OutlinedTextField(value=username,onValueChange={username=it},label={Text(if (useWorkspace) "帳號" else "電子郵件")},
                         modifier=Modifier.fillMaxWidth().semantics { contentType=ContentType.Username }, singleLine=true,enabled=!state.connecting,
                         keyboardOptions=KeyboardOptions(keyboardType=if (useWorkspace) KeyboardType.Text else KeyboardType.Email))
@@ -211,7 +218,7 @@ import kotlinx.coroutines.CancellationException
                     },
                         enabled=state.initialized && !state.connecting && (!useWorkspace || address.isNotBlank()) && username.isNotBlank() && password.isNotEmpty(),
                         modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) { Text(if (state.connecting) "正在登入…" else if (useWorkspace) "登入工作區" else "登入 pCloud") }
-                    TextButton(onClick={ useWorkspace = !useWorkspace }, enabled=!state.connecting) {
+                    if (!officialUpdateLogin) TextButton(onClick={ useWorkspace = !useWorkspace }, enabled=!state.connecting) {
                         Text(if (useWorkspace) "改用 pCloud" else "改用剪輯工作區")
                     }
                 }
@@ -297,14 +304,13 @@ import kotlinx.coroutines.CancellationException
     film: Film, video: HighlightVideo?,
     prepare: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> File, release: () -> Unit,
     widthFraction: Float = 1f,
+    window: ClipPlaybackWindow? = null,
 ) {
     val name = video?.filename
     var file by remember(film.key, name) { mutableStateOf<File?>(null) }
     var info by remember(film.key, name) { mutableStateOf("正在準備影片…") }
-    var failed by remember(film.key, name) { mutableStateOf(false) }
-    var player by remember(film.key, name) { mutableStateOf<VideoView?>(null) }
-    var position by rememberSaveable(film.key, name) { mutableIntStateOf(0) }
-    var resumePlaying by rememberSaveable(film.key, name) { mutableStateOf(true) }
+    var downloadFailed by remember(film.key, name) { mutableStateOf(false) }
+    var decodingError by remember(film.key, name, window) { mutableStateOf<String?>(null) }
     val prepareCurrent by rememberUpdatedState(prepare)
     LaunchedEffect(film.key, name) {
         try {
@@ -315,66 +321,132 @@ import kotlinx.coroutines.CancellationException
             throw e
         } catch (e: Exception) {
             info = e.message ?: "無法準備影片。"
-            failed = true
+            downloadFailed = true
         }
     }
     val activity = LocalActivity.current
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
     val releaseCurrent by rememberUpdatedState(release)
-    DisposableEffect(lifecycle, film.key, name) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE && !failed) player?.let {
-                position = it.currentPosition.coerceAtLeast(0)
-                resumePlaying = it.isPlaying
-                if (it.isPlaying) it.pause()
-            }
-            if (event == Lifecycle.Event.ON_RESUME && resumePlaying && !failed) player?.start()
-        }
-        lifecycle.addObserver(observer)
+    DisposableEffect(film.key, name) {
         onDispose {
-            lifecycle.removeObserver(observer)
-            player?.stopPlayback()
             if (film.source == Source.Job && activity?.isChangingConfigurations != true) releaseCurrent()
         }
     }
     val current = file
     PlaybackFrame(widthFraction) {
-        if (current == null || failed) {
+        val error = decodingError
+        if (current == null || downloadFailed || error != null) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainer).padding(12.dp),
                 contentAlignment = Alignment.Center) {
-                Text(info, color = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                Text(error ?: info, color = if (downloadFailed || error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
         } else {
-            key(current) {
-                AndroidView(factory = { context ->
-                    VideoView(context).apply {
-                        val controller = MediaController(context)
-                        setMediaController(controller)
-                        controller.setAnchorView(this)
-                        setVideoPath(current.absolutePath)
-                        setOnPreparedListener {
-                            seekTo(position)
-                            if (resumePlaying && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) start()
-                        }
-                        setOnErrorListener { _, _, _ ->
-                            info = "此裝置無法解碼這支影片。可從工作區下載成品。"
-                            failed = true
-                            true
-                        }
-                        player = this
-                    }
-                }, modifier = Modifier.fillMaxSize().background(Color.Black))
+            key(current, window) {
+                VideoFile(current, window) { decodingError = it }
             }
         }
     }
+}
+
+internal data class ClipPlaybackWindow(val startMs: Int, val endMs: Int, val durationMs: Int)
+
+internal fun HighlightVideo.originalRallyWindow(): ClipPlaybackWindow? {
+    val clipStart = start ?: return null
+    val clipEnd = end ?: return null
+    val coreStart = rallyStart ?: return null
+    val coreEnd = rallyEnd ?: return null
+    if (clipStart > coreStart || coreStart >= coreEnd || coreEnd > clipEnd) return null
+    val startMs = ((coreStart - clipStart) * 1_000).roundToInt()
+    val endMs = ((coreEnd - clipStart) * 1_000).roundToInt()
+    val durationMs = ((clipEnd - clipStart) * 1_000).roundToInt()
+    if (startMs >= endMs || (startMs == 0 && endMs == durationMs)) return null
+    return ClipPlaybackWindow(startMs, endMs, durationMs)
+}
+
+@Composable
+private fun VideoFile(file: File, window: ClipPlaybackWindow?, fail: (String) -> Unit) {
+    var player by remember { mutableStateOf<VideoView?>(null) }
+    var controller by remember { mutableStateOf<MediaController?>(null) }
+    var clipEnd by remember { mutableStateOf<Int?>(null) }
+    var position by rememberSaveable { mutableIntStateOf(window?.startMs ?: 0) }
+    var resumePlaying by rememberSaveable { mutableStateOf(true) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val resumed = { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
+    DisposableEffect(lifecycle) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) player?.let {
+                position = it.currentPosition.coerceAtLeast(0)
+                resumePlaying = it.isPlaying
+                if (it.isPlaying) it.pause()
+            }
+            if (event == Lifecycle.Event.ON_RESUME && resumePlaying) player?.start()
+        }
+        lifecycle.addObserver(observer)
+        onDispose {
+            lifecycle.removeObserver(observer)
+            controller?.hide()
+            player?.stopPlayback()
+        }
+    }
+    LaunchedEffect(player, clipEnd) {
+        val active = player ?: return@LaunchedEffect
+        val end = clipEnd ?: return@LaunchedEffect
+        while (true) {
+            val playing = active.isPlaying
+            if (playing && active.currentPosition >= end) active.pause()
+            delay(if (playing) 16 else 80)
+        }
+    }
+    AndroidView(factory = { context ->
+        val view = VideoView(context)
+        val controls = MediaController(context)
+        view.setMediaController(controls)
+        controls.setAnchorView(view)
+        view.setOnPreparedListener { media ->
+            if (window == null) {
+                view.seekTo(position)
+                if (resumePlaying && resumed()) view.start()
+            } else {
+                val start = window.startMs
+                val end = minOf(window.endMs, view.duration)
+                if (start >= end) {
+                    fail("這支影片的長度與回合時間不符。")
+                    return@setOnPreparedListener
+                }
+                clipEnd = end
+                fun seekClip(milliseconds: Int) = media.seekTo(milliseconds.toLong(), MediaPlayer.SEEK_CLOSEST)
+                controls.setMediaPlayer(object : MediaController.MediaPlayerControl by view {
+                    override fun getDuration(): Int = end - start
+                    override fun getCurrentPosition(): Int = (view.currentPosition - start).coerceIn(0, duration)
+                    override fun seekTo(pos: Int) = seekClip((start + pos).coerceIn(start, end - 1))
+                    override fun start() {
+                        if (view.currentPosition >= end) seekClip(start)
+                        view.start()
+                    }
+                })
+                media.setOnSeekCompleteListener {
+                    media.setOnSeekCompleteListener(null)
+                    if (resumePlaying && resumed()) view.start()
+                }
+                seekClip(position.takeIf { it in start until end } ?: start)
+            }
+        }
+        view.setOnErrorListener { _, _, _ ->
+            fail("此裝置無法解碼這支影片。可從工作區下載成品。")
+            true
+        }
+        player = view
+        controller = controls
+        view.setVideoPath(file.absolutePath)
+        view
+    }, modifier = Modifier.fillMaxSize().background(Color.Black))
 }
 
 @Composable internal fun PlaybackFrame(widthFraction: Float, content: @Composable BoxScope.() -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
         val aspectRatio = 16f / 9f
         val frameWidth = minOf(maxWidth * widthFraction, maxHeight * aspectRatio)
-        Box(Modifier.width(frameWidth).aspectRatio(aspectRatio)
+        Box(Modifier.width(frameWidth).aspectRatio(aspectRatio).clip(MaterialTheme.shapes.large)
             .semantics { contentDescription = "影片畫面" }, content = content)
     }
 }

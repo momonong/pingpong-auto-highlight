@@ -64,9 +64,8 @@ const net = require('node:net');
       return route.fulfill({json: {versionCode: 21, versionName: '0.2.1', apkUrl: 'highlightcraft-21.apk'}});
     });
     await page.goto(`${url}/`);
-    await page.locator('#loginView [data-mobile-download]').waitFor();
-    assert.equal(await page.locator('#loginView [data-mobile-download]').getAttribute('href'),
-      `${prefix}/static/mobile/highlightcraft-21.apk`);
+    await page.locator('#loginView [data-mobile-version]').waitFor();
+    assert.equal(await page.locator('#loginView [data-mobile-download]').count(), 0);
     assert.equal(await page.locator('#loginView [data-mobile-version]').innerText(), '版本 0.2.1');
     assert.equal(await page.locator('h1:visible').count(), 1);
     assert.equal(await page.locator('h1:visible').innerText(), '登入剪輯工作區');
@@ -76,6 +75,8 @@ const net = require('node:net');
     await page.locator('#loginPassword').fill('browser-test-password');
     await page.locator('#loginButton').click();
     await page.locator('#appShell').waitFor({state: 'visible'});
+    assert.equal(await page.locator('#appShell [data-mobile-download]').getAttribute('href'),
+      `${prefix}/static/mobile/highlightcraft-21.apk`);
     assert.equal(await page.locator('#addFootage').isVisible(), false);
     assert.equal(await page.locator('#adminPanel').isVisible(), false);
     assert.equal(await page.locator('h1:visible').count(), 1);

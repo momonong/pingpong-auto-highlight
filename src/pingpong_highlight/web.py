@@ -754,7 +754,7 @@ def create_app(
 
     app = FastAPI(
         title="Ping-Pong Auto Highlight",
-        version="1.8.1",
+        version="1.8.2",
         lifespan=lifespan,
         root_path=settings.root_path,
         docs_url=None,
@@ -837,6 +837,12 @@ def create_app(
     @app.get("/api/health")
     async def health() -> dict[str, str]:
         return {"status": "ok", "version": app.version}
+
+    @app.get("/api/updates/authorize", status_code=204)
+    async def authorize_apk(request: Request, _user: AuthenticatedUser) -> Response:
+        if not getattr(request.state, "auth_session_id", None):
+            raise HTTPException(status_code=401, detail="Sign in to download the app")
+        return Response(status_code=204)
 
     @app.get("/api/maintenance/active-work")
     async def maintenance_active_work(request: Request) -> dict[str, Any]:

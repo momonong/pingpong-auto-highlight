@@ -44,6 +44,9 @@ data class HighlightVideo(
     val number: Int? = null,
     val start: Double? = null,
     val end: Double? = null,
+    val rallyStart: Double? = null,
+    val rallyEnd: Double? = null,
+    val score: Double? = null,
 ) {
     val label: String get() = when (kind) {
         HighlightKind.Reel -> "整場精華"
@@ -546,18 +549,20 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                     // The exporter numbers point files in source order. A legacy clip has no such time mapping.
                     val timing = index?.takeIf { name.startsWith("point_", ignoreCase = true) && points != null && it <= points.size() }
                         ?.let { points?.get(it - 1) }?.takeIf { it.isJsonObject }?.asJsonObject
-                    val start = timing?.seconds("start")
-                    val end = timing?.seconds("end")?.takeIf { start != null && it > start }
-                    HighlightVideo(name, HighlightKind.Point, number, start?.takeIf { end != null }, end)
+                    val start = timing?.nonnegativeNumber("clip_start") ?: timing?.nonnegativeNumber("start")
+                    val end = (timing?.nonnegativeNumber("clip_end") ?: timing?.nonnegativeNumber("end"))
+                        ?.takeIf { start != null && it > start }
+                    val rallyStart = timing?.nonnegativeNumber("rally_start")
+                        ?.takeIf { start != null && end != null && it >= start && it < end }
+                    val rallyEnd = timing?.nonnegativeNumber("rally_end")
+                        ?.takeIf { rallyStart != null && end != null && it > rallyStart && it <= end }
+                    HighlightVideo(name, HighlightKind.Point, number, start?.takeIf { end != null }, end,
+                        rallyStart?.takeIf { rallyEnd != null }, rallyEnd, timing?.nonnegativeNumber("score"))
                 }
                 else -> HighlightVideo(name, HighlightKind.Other)
             }
         }.sortedWith(compareBy<HighlightVideo> { it.kind.ordinal }.thenBy { it.number })
     }
-
-    private fun JsonObject.seconds(key: String): Double? = get(key)
-        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asDouble
-        ?.takeIf { it.isFinite() && it >= 0 }
 
     private fun JsonObject.jsonBody() = toString().toRequestBody(JSON_TYPE)
 

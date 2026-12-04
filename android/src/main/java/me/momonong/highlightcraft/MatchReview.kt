@@ -23,7 +23,7 @@ internal fun HighlightReview(
     film: Film, state: StudioState, act: StudioActions, back: () -> Unit,
     showTechnical: Boolean, setTechnical: (Boolean) -> Unit, openLayout: () -> Unit, reelPlaybackAction: Boolean,
     play: (HighlightVideo) -> Unit, chosen: List<String>, choose: (List<String>) -> Unit,
-    export: HighlightExportAction, spacing: Dp,
+    export: HighlightExportAction, spacing: Dp, playing: HighlightVideo?, pointCardsFirst: Boolean,
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = spacing), verticalAlignment = Alignment.CenterVertically) {
@@ -44,7 +44,7 @@ internal fun HighlightReview(
         if (showTechnical) {
             MatchMetadata(film, state, act, spacing)
         } else {
-            HighlightMatch(film, play, chosen, choose, export, spacing, reelPlaybackAction)
+            HighlightMatch(film, play, chosen, choose, export, spacing, reelPlaybackAction, playing, pointCardsFirst)
         }
     }
 }
@@ -123,19 +123,32 @@ internal fun ArchiveDetail(film: Film, state: StudioState, act: StudioActions) {
 @Composable
 internal fun ReviewPlayer(
     film: Film, video: HighlightVideo?, active: Boolean, act: StudioActions, spacing: Dp,
-    widthFraction: Float, play: (HighlightVideo) -> Unit, close: () -> Unit,
+    widthFraction: Float, originalRally: Boolean, selectOriginal: (Boolean) -> Unit,
+    play: (HighlightVideo) -> Unit, close: () -> Unit,
 ) {
+    val rallyWindow = video?.originalRallyWindow()
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)
         .semantics { contentDescription = "比賽播放器" }.padding(spacing),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(if (active) video?.label ?: "剪輯播放" else "播放器",
                 Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleMedium)
             if (active) TextButton(onClick = close, modifier = Modifier.heightIn(min = 48.dp)) { Text("關閉播放器") }
         }
         if (active) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                PlaybackSurface(film, video, act.preview, act.releasePlayback, widthFraction)
+            Box(Modifier.weight(1f, fill = false).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
+                PlaybackSurface(film, video, act.preview, act.releasePlayback, widthFraction,
+                    rallyWindow.takeIf { originalRally })
+            }
+            if (rallyWindow != null) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth(widthFraction)) {
+                    listOf("原回合", "重剪緩衝版").forEachIndexed { index, label ->
+                        SegmentedButton(selected = originalRally == (index == 0),
+                            onClick = { selectOriginal(index == 0) },
+                            shape = SegmentedButtonDefaults.itemShape(index, count = 2),
+                            modifier = Modifier.heightIn(min = 48.dp)) { Text(label) }
+                    }
+                }
             }
         } else {
             val first = film.highlights.firstOrNull()

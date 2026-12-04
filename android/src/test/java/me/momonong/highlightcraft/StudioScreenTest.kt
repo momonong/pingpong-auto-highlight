@@ -21,6 +21,11 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentLinkedQueue
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -147,6 +152,59 @@ class StudioScreenTest {
         assertTrue(frame.width > 0 && frame.height > 0)
         assertTrue(controls.bottom < frame.top && frame.bottom < detail.top)
         capture("compact-player-controls-fit")
+    }
+
+    @Test @Config(qualifiers="zh-rTW-w840dp-h784dp-mdpi")
+    fun unfoldedDarkReviewGivesTheVideoTheWiderPaneAndKeepsItsAspectRatio() = ui {
+        val reel = HighlightVideo("best_points_reel.mp4", HighlightKind.Reel)
+        val point = HighlightVideo("point_001_rank_01.mp4", HighlightKind.Point, 1, 12.0, 24.0,
+            rallyStart = 13.5, rallyEnd = 22.0, score = 0.873)
+        val match = reviewed.copy(highlights = listOf(reel, point))
+        setContent { CraftTheme(darkTheme = true) { StudioApp(state.copy(films = listOf(match)), null, StudioActions()) } }
+
+        onNodeWithText("比賽精華").performClick()
+        onNodeWithText(match.title).performClick()
+
+        val frame = onNodeWithContentDescription("影片畫面").fetchSemanticsNode().boundsInRoot
+        val detail = onNodeWithText(match.title).fetchSemanticsNode().boundsInRoot
+        assertTrue(frame.width > onRoot().fetchSemanticsNode().boundsInRoot.width / 2)
+        assertEquals(16f / 9f, frame.width / frame.height, 0.02f)
+        assertTrue(frame.right < detail.left)
+        onNodeWithText("原片 0:12–0:24").assertIsDisplayed()
+        onNodeWithText("精彩度 0.873").assertIsDisplayed()
+        onNodeWithContentDescription("前置緩衝 1.5 秒，後置緩衝 2 秒").assertIsDisplayed()
+        capture("match-review-unfolded-dark")
+    }
+
+    @Test @Config(qualifiers="zh-rTW-w390dp-h680dp-mdpi")
+    fun theCoverSwitchesBetweenTheRallyAndPaddingBelowTheSameClip() = ui {
+        val reel = HighlightVideo("best_points_reel.mp4", HighlightKind.Reel)
+        val point = HighlightVideo("point_001_rank_01.mp4", HighlightKind.Point, 1, 12.0, 24.0,
+            rallyStart = 13.5, rallyEnd = 22.0, score = 0.873)
+        val match = reviewed.copy(highlights = listOf(reel, point))
+        var requests = 0
+        setContent { CraftTheme { StudioApp(state.copy(films = listOf(match)), null, StudioActions(
+            preview = { _, _, _ -> requests++; kotlinx.coroutines.awaitCancellation() },
+        )) } }
+
+        onNodeWithText("比賽精華").performClick()
+        onNodeWithText(match.title).performClick()
+        onNodeWithContentDescription("播放第 1 球").performScrollTo().performClick()
+
+        val frame = onNodeWithContentDescription("影片畫面").fetchSemanticsNode().boundsInRoot
+        val original = onNodeWithText("原回合")
+        val padded = onNodeWithText("重剪緩衝版")
+        assertTrue(frame.bottom < original.fetchSemanticsNode().boundsInRoot.top)
+        padded.assertIsSelected()
+        original.performClick().assertIsSelected()
+        padded.performClick().assertIsSelected()
+        assertEquals(1, requests)
+        val footer = onNodeWithText("勾選想放進精華的好球").fetchSemanticsNode().boundsInRoot
+        val padding = onNodeWithText("後 +2 秒").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        assertTrue(padding.bottom < footer.top)
+        onNodeWithText("精彩度 0.873").assertIsDisplayed()
+        onNodeWithContentDescription("播放第 1 球").assertIsDisplayed().assertHasClickAction()
+        capture("match-review-cover-padding")
     }
 
     @Test fun aPointOnlyResultCanBeSharedAndAFailedPreparationCanBeRetried() = ui {
@@ -297,7 +355,7 @@ class StudioScreenTest {
         val updater = UpdateViewModel(app) {
             checks++
             if (checks == 1) null else UpdateRelease(app.packageName, BuildConfig.VERSION_CODE + 1, "0.3.1",
-                23_068_672, "0".repeat(64))
+                23_068_672, "0".repeat(64), listOf("改善折疊螢幕閱讀體驗。"))
         }
         setContent { CraftTheme { UpdateSection(updater) } }
         onNodeWithText("應用程式更新").performClick()
@@ -305,11 +363,57 @@ class StudioScreenTest {
         onNodeWithText("授權讀取更新檔").assertDoesNotExist()
         onNodeWithText("關閉").performClick()
         onNodeWithText("應用程式更新").performClick()
-        onNodeWithText("下載更新").assertIsDisplayed()
+        onNodeWithText("發現新版本 0.3.1 (Build ${BuildConfig.VERSION_CODE + 1})").assertIsDisplayed()
+        onNodeWithText("改善折疊螢幕閱讀體驗。").assertIsDisplayed()
+        onNodeWithText("立即更新").assertIsDisplayed()
         assertEquals(2, checks)
         val activityShadow = runOnIdle { shadowOf(requireNotNull(activity)) }
         assertNull(runOnIdle { activityShadow.nextStartedActivity })
         capture("folded-update", onNode(isDialog()))
+    }
+
+    @Test fun updateRetriesOnceAfterAnOfficialWorkspaceRelogin() = ui {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val release = UpdateRelease(app.packageName, BuildConfig.VERSION_CODE + 1, "0.5.1", 3, "0".repeat(64))
+        fun workspaceLogin(cookie: String) = CraftSession(OFFICIAL_UPDATE_BASE, "1".repeat(32),
+            "practice", "練球帳號", "fixture", cookie, Long.MAX_VALUE)
+        val requests = ConcurrentLinkedQueue<String>()
+        val client = UpdateClient(app.packageName, OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            assertEquals("/pingpong/static/mobile/highlightcraft-${release.versionCode}.apk", request.url.encodedPath)
+            requests.add(requireNotNull(request.header("Cookie")))
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1)
+                .code(401).message("Unauthorized").body("".toResponseBody()).build()
+        }.build())
+        val updater = UpdateViewModel(app, SavedStateHandle(), client, isCurrentSession = { true }) { release }
+        val rejected = workspaceLogin("stale")
+        var session by mutableStateOf<CraftSession?>(rejected)
+        var open by mutableStateOf(true)
+        var reloginRequests = 0
+        setContent {
+            CraftTheme {
+                LaunchedEffect(Unit) { updater.openPrompt() }
+                UpdatePrompt(updater, open, session, onReauthenticate = {
+                    if (reloginRequests == 0) assertSame(rejected, it)
+                    reloginRequests++
+                    open = false
+                }, onResumeUpdate = { open = true }) { open = false }
+            }
+        }
+        onNodeWithText("立即更新").performClick()
+        waitUntil(timeoutMillis = 5000) { onAllNodesWithText("重新登入").fetchSemanticsNodes().isNotEmpty() }
+        onNodeWithText("重新登入").performClick()
+        runOnUiThread { session = workspaceLogin("stale") }
+        waitForIdle()
+        assertEquals(listOf("fixture=stale"), requests.toList())
+        runOnUiThread { session = workspaceLogin("fresh") }
+        waitUntil(timeoutMillis = 5000) { onAllNodesWithText("重新登入").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(listOf("fixture=stale", "fixture=fresh"), requests.toList())
+        onNodeWithText("重新登入").performClick()
+        runOnUiThread { session = workspaceLogin("third") }
+        waitUntil(timeoutMillis = 5000) { onAllNodesWithText("立即更新").fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(2, reloginRequests)
+        assertEquals(listOf("fixture=stale", "fixture=fresh"), requests.toList())
     }
 
     @Test fun filtersCompletedClipsAndShowsArchiveStatusSeparately() = ui {

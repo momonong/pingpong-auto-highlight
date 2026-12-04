@@ -36,14 +36,18 @@
 
 ## 安裝檔與應用程式更新
 
-按首頁的「更新」或設定的「應用程式更新」。App 直接查詢 `https://momonong.me/pingpong/static/mobile/latest.json`，無須登入工作區或 Google Drive。新版須由使用者確認下載，App 會核對檔案大小、SHA-256、套件名稱、版本及安裝中的簽章。驗證後由 Android 確認安裝。首次允許 HighlightCraft 安裝更新後，App 會接續到系統安裝確認。從較早的 APK 開始更新時，可能要回到 App 再按一次「安裝更新」。
+正式更新檔須使用 HighlightCraft 剪輯工作區的有效登入下載。已安裝不會附送登入 Cookie 的舊版時，先在手機瀏覽器登入正式 Studio，從工作區下載一次 APK，再交給 Android 安裝。自 0.5.0 build 11 起，可從 App 內直接檢查並下載。
+
+按首頁的「更新」或設定的「應用程式更新」。0.5.1 起優先讀取官方 `latest-v2.json`，可顯示更新項目；舊版繼續讀取 `latest.json`。下載使用官方工作區登入，會話失效時可重新登入接續。App 會核對檔案大小、SHA-256、套件名稱、版本與簽章，再交給 Android 確認安裝。首次安裝須依 Android 提示允許 HighlightCraft 安裝更新。
 
 維護者提高 `versionCode` 後，使用同一把 HighlightCraft 專用金鑰簽署 APK。簽章資料保存在專案外。由專案根目錄執行：
 
 ```sh
-python3 android/package_release.py path/to/signed.apk path/to/output --build-tools "$ANDROID_HOME/build-tools/37.0.0"
+python3 android/package_release.py path/to/signed.apk path/to/output \
+    --build-tools "$ANDROID_HOME/build-tools/37.0.0" \
+    --note '介面全新改版' --note '支援折疊雙欄' --note '修復認證更新'
 ```
 
-先把版本化 APK 放到官方站點的 `/pingpong/static/mobile/`，再切換 `latest.json`。0.5.0 首發版使用 code 9，本次保留 0.5.0 顯示名稱並使用 code 10。發行檔案和影片工作區的資料分別管理。
+先把版本化 APK 放到官方站點的受保護下載路由，再切換兩份清單。兩份清單指向同一份安裝檔。`latest.json` 保留舊版接受的五個欄位，`latest-v2.json` 可另外包含 `releaseNotes`。
 
 介面使用原生 Jetpack Compose 與系統字型。保留既有 HighlightCraft 圖示，以進度條和色調標示操作焦點，並讓原片歸檔與剪輯狀態分別對應工作區回報。

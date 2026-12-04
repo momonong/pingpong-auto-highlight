@@ -17,11 +17,13 @@ import okhttp3.ResponseBody
 
 internal const val VERIFIED_UPDATE_DIRECTORY = "highlightcraft-updates"
 
-internal class UpdateClient(private val packageName: String) {
+internal class UpdateClient(private val packageName: String, private val http: OkHttpClient = officialHttp) {
     private val endpoints = UpdateEndpoints(OFFICIAL_UPDATE_BASE)
 
-    suspend fun check(): UpdateRelease? =
-        get(endpoints.latest, "application/json", onMissing = { null }) { body ->
+    suspend fun check(): UpdateRelease? = readFeed(endpoints.latestV2) ?: readFeed(endpoints.latest)
+
+    private suspend fun readFeed(url: String): UpdateRelease? =
+        get(url, "application/json", onMissing = { null }) { body ->
             val source = body.source()
             if (source.request(MAX_UPDATE_METADATA_BYTES + 1L)) {
                 throw UpdateFailure("更新資訊超過大小限制。")
@@ -29,10 +31,16 @@ internal class UpdateClient(private val packageName: String) {
             parseUpdateRelease(source.readByteArray(), packageName)
         }
 
-    suspend fun download(release: UpdateRelease, store: UpdatePackageStore): VerifiedUpdate =
+    suspend fun download(
+        release: UpdateRelease,
+        store: UpdatePackageStore,
+        session: CraftSession?,
+        onProgress: (Long) -> Unit = {},
+    ): VerifiedUpdate =
         get(
             endpoints.apk(release.versionCode),
             UPDATE_APK_MIME_TYPE,
+            cookie = requireUpdateSession(session).cookieHeader,
             onMissing = { throw UpdateFailure("找不到更新檔，請重新檢查更新。") },
             onAbandoned = { update: VerifiedUpdate -> update.file.delete() },
         ) { body ->
@@ -40,13 +48,14 @@ internal class UpdateClient(private val packageName: String) {
             if (length >= 0 && length != release.sizeBytes) {
                 throw UpdateFailure("更新檔案大小與發布資訊不符。")
             }
-            store.save(body.byteStream(), release)
+            store.save(body.byteStream(), release, onProgress)
         }
 
     private suspend fun <T> get(
         url: String,
         accept: String,
         onMissing: () -> T,
+        cookie: String? = null,
         onAbandoned: (T) -> Unit = {},
         read: (ResponseBody) -> T,
     ): T = suspendCancellableCoroutine { continuation ->
@@ -54,6 +63,7 @@ internal class UpdateClient(private val packageName: String) {
             .header("Accept", accept)
             .header("Accept-Encoding", "identity")
             .header("Cache-Control", "no-cache, no-store")
+            .apply { if (cookie != null) header("Cookie", cookie) }
             .build()
         val call = http.newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
@@ -67,6 +77,11 @@ internal class UpdateClient(private val packageName: String) {
                     response.use {
                         when (it.code) {
                             200 -> read(it.body)
+                            401 -> if (cookie != null) {
+                                throw UpdateSignInRequired("登入已失效。請重新登入官方剪輯工作區。")
+                            } else {
+                                throw UpdateFailure("目前無法讀取更新資訊（HTTP 401）。")
+                            }
                             404 -> onMissing()
                             in 300..399 -> throw UpdateFailure("更新服務回傳轉址，請確認伺服器網址。")
                             else -> throw UpdateFailure("更新服務目前無法使用（HTTP ${it.code}）。")
@@ -82,7 +97,7 @@ internal class UpdateClient(private val packageName: String) {
     }
 
     private companion object {
-        val http = OkHttpClient.Builder()
+        val officialHttp = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .callTimeout(2, TimeUnit.MINUTES)
@@ -92,6 +107,23 @@ internal class UpdateClient(private val packageName: String) {
             .build()
     }
 }
+
+internal fun requireUpdateSession(session: CraftSession?): CraftSession {
+    if (session == null || !session.isOfficialUpdateWorkspace) {
+        throw UpdateSignInRequired("請先登入官方剪輯工作區，再下載更新。")
+    }
+    if (session.expiresAt <= System.currentTimeMillis()) {
+        throw UpdateSignInRequired("登入已過期。請重新登入官方剪輯工作區。")
+    }
+    return session
+}
+
+internal val CraftSession.isOfficialUpdateWorkspace: Boolean
+    get() = base == OFFICIAL_UPDATE_BASE && cloud == null
+
+internal fun CraftSession.isFreshUpdateLogin(previous: CraftSession?): Boolean =
+    isOfficialUpdateWorkspace && expiresAt > System.currentTimeMillis() &&
+        cookieValue != previous?.cookieValue
 
 internal class VerifiedUpdate(val release: UpdateRelease, val file: File) {
     fun verifyContents() {
@@ -109,11 +141,11 @@ internal class UpdatePackageStore(
     private val staging = File(cacheDir, "highlightcraft-update-staging")
     private val verified = File(cacheDir, VERIFIED_UPDATE_DIRECTORY)
 
-    fun save(input: InputStream, release: UpdateRelease): VerifiedUpdate {
+    fun save(input: InputStream, release: UpdateRelease, onProgress: (Long) -> Unit): VerifiedUpdate {
         Files.createDirectories(staging.toPath())
         val candidate = File.createTempFile("highlightcraft-update-", ".apk", staging)
         try {
-            candidate.outputStream().buffered().use { verifyUpdateBytes(input, release, it) }
+            candidate.outputStream().buffered().use { verifyUpdateBytes(input, release, it, onProgress) }
             verifyPackage(candidate, release)
             Files.createDirectories(verified.toPath())
             val ready = File(verified, candidate.name)

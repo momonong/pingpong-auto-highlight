@@ -63,6 +63,7 @@ internal data class StudioActions(
     state: StudioState, hinge: Fold?, act: StudioActions, updater: UpdateViewModel = viewModel(),
 ) {
     var updateOpen by rememberSaveable { mutableStateOf(false) }
+    var updateLogin by rememberSaveable { mutableStateOf(false) }
     val openUpdate = { updateOpen = true; updater.openPrompt() }
     val layoutPrefs = LocalContext.current.getSharedPreferences("review_layout", android.content.Context.MODE_PRIVATE)
     var playerWidth by remember { mutableIntStateOf(layoutPrefs.getInt("playerWidth", 1).coerceIn(0, 2)) }
@@ -74,8 +75,17 @@ internal data class StudioActions(
     var highlights by rememberSaveable { mutableStateOf(false) }
     var previewKey by rememberSaveable { mutableStateOf<String?>(null) }
     var previewName by rememberSaveable { mutableStateOf<String?>(null) }
+    var originalRally by rememberSaveable(previewKey, previewName) { mutableStateOf(false) }
     var driveEditor by rememberSaveable { mutableStateOf(false) }
     var returnAfterLogin by rememberSaveable { mutableStateOf(false) }
+    val closeSettings = {
+        if (updateLogin) {
+            updateLogin = false
+            returnAfterLogin = false
+            updater.cancelReauthentication()
+        }
+        settings = false
+    }
     val listState = rememberLazyListState()
     val highlightListState = rememberLazyListState()
     var filter by rememberSaveable { mutableStateOf<FilmStage?>(null) }
@@ -95,6 +105,8 @@ internal data class StudioActions(
     val playerFilm by rememberUpdatedState(currentMatch)
     val playerVideo by rememberUpdatedState(video)
     val playerActive by rememberUpdatedState(hasReviewPlayback)
+    val playerOriginalRally by rememberUpdatedState(originalRally)
+    val selectPlayerOriginal by rememberUpdatedState<(Boolean) -> Unit> { originalRally = it }
     val playerActions by rememberUpdatedState(act)
     val playerSpacing by rememberUpdatedState(listOf(12.dp, 16.dp, 24.dp)[reviewSpacing])
     val requestedPlayerSize by rememberUpdatedState(playerWidth)
@@ -103,6 +115,7 @@ internal data class StudioActions(
             playerFilm?.let { match ->
                 ReviewPlayer(match, if (playerActive) playerVideo else null, playerActive,
                     playerActions, playerSpacing, if (widthFixed) listOf(0.8f, 0.9f, 1f)[requestedPlayerSize] else 1f,
+                    originalRally = playerOriginalRally, selectOriginal = selectPlayerOriginal,
                     play = { clip -> previewName = clip.filename; previewKey = match.key },
                     close = { previewKey = null })
             }
@@ -154,7 +167,7 @@ internal data class StudioActions(
                     }
                 }
                 if (!settings) UpdateTrigger(compact = true, open = openUpdate)
-                TextButton(onClick={ settings = !settings }, modifier=Modifier.heightIn(min=48.dp)) {
+                TextButton(onClick={ if (settings) closeSettings() else settings = true }, modifier=Modifier.heightIn(min=48.dp)) {
                     Glyph(if (settings) Mark.Folder else Mark.Settings, size=19.dp)
                     Spacer(Modifier.width(8.dp))
                     Text(if (settings) "影片庫" else "設定")
@@ -168,27 +181,33 @@ internal data class StudioActions(
                 if (driveEditor) act.offerLink(null)
                 driveEditor = false
             }
-            if (!settings) PrimaryTabRow(selectedTabIndex = if (highlights) 1 else 0) {
-                Tab(selected = !highlights, onClick = { openLibrary(false) }, text = { Text("影片庫") })
-                Tab(selected = highlights, onClick = { openLibrary(true) }, text = { Text("比賽精華") })
+            if (!settings) BoxWithConstraints(Modifier.fillMaxWidth()) {
+                if (currentMatch == null || maxWidth >= 620.dp) {
+                    PrimaryTabRow(selectedTabIndex = if (highlights) 1 else 0) {
+                        Tab(selected = !highlights, onClick = { openLibrary(false) }, text = { Text("影片庫") })
+                        Tab(selected = highlights, onClick = { openLibrary(true) }, text = { Text("比賽精華") })
+                    }
+                }
             }
             BoxWithConstraints(Modifier.fillMaxSize()) {
+                val availableWidth = maxWidth
+                val availableHeight = maxHeight
                 var origin by remember { mutableStateOf(Offset.Zero) }
                 val density = LocalDensity.current
                 val hingeStart = with(density) { ((hinge?.startPx ?: 0) - (if (hinge?.vertical == true) origin.x else origin.y)).toDp() }
                 val seam = with(density) { ((hinge?.endPx ?: 0) - (hinge?.startPx ?: 0)).coerceAtLeast(0).toDp() }
-                val minimumPane = if (density.fontScale >= 1.65f) 310.dp else 268.dp
-                val verticalFold = hinge?.vertical == true && hingeStart >= minimumPane && maxWidth-hingeStart-seam >= minimumPane
-                val tabletop = hinge?.vertical == false && hingeStart >= 136.dp && maxHeight-hingeStart-seam >= 160.dp
-                val dual = verticalFold || (maxWidth >= 620.dp && maxWidth >= minimumPane*2 && !tabletop)
-                val leftWidth = if (verticalFold) hingeStart else (maxWidth * 0.47f).coerceIn(minimumPane, 480.dp)
-                val reviewWidth = if (verticalFold || !dual) leftWidth else
-                    (maxWidth * listOf(0.42f, 0.5f, 0.58f)[playerWidth]).coerceIn(minimumPane, maxWidth - minimumPane)
                 val reviewDensity = Density(density.density, density.fontScale * listOf(1f, 1.1f, 1.2f)[reviewText])
+                val minimumPane = if ((if (currentMatch != null) reviewDensity else density).fontScale >= 1.65f) 310.dp else 268.dp
+                val verticalFold = hinge?.vertical == true && hingeStart >= minimumPane && availableWidth-hingeStart-seam >= minimumPane
+                val tabletop = hinge?.vertical == false && hingeStart >= 136.dp && availableHeight-hingeStart-seam >= 160.dp
+                val dual = verticalFold || (availableWidth >= 620.dp && availableWidth >= minimumPane*2 && !tabletop)
+                val leftWidth = if (verticalFold) hingeStart else (availableWidth * 0.47f).coerceIn(minimumPane, 480.dp)
+                val reviewWidth = if (verticalFold || !dual) leftWidth else
+                    (availableWidth * listOf(0.48f, 0.56f, 0.64f)[playerWidth]).coerceIn(minimumPane, availableWidth - minimumPane)
                 val clearSelection = { selected = null; previewKey = null }
                 BackHandler(settings || driveEditor || selectedFilm != null && (highlights || !dual && !tabletop)) {
                     when {
-                        settings -> settings = false
+                        settings -> closeSettings()
                         driveEditor -> { driveEditor = false; act.offerLink(null) }
                         hasReviewPlayback -> previewKey = null
                         else -> clearSelection()
@@ -215,7 +234,7 @@ internal data class StudioActions(
                             else -> DestinationPane(state, openSettings, act.workspace)
                         }
                     }
-                    if (settings) SettingsPane(state, act, openUpdate)
+                    if (settings) SettingsPane(state, act, openUpdate, officialUpdateLogin = updateLogin)
                     else if (currentMatch != null) {
                         val matchDetail: @Composable () -> Unit = {
                             HighlightReview(currentMatch, state, act, clearSelection,
@@ -224,7 +243,8 @@ internal data class StudioActions(
                                 reelPlaybackAction = !dual && !tabletop || hasReviewPlayback && video?.kind != HighlightKind.Reel,
                                 play = { clip -> previewName = clip.filename; previewKey = currentMatch.key },
                                 chosen = chosen, choose = { chosen = it }, export = exportAction,
-                                spacing = playerSpacing)
+                                spacing = playerSpacing, playing = video.takeIf { hasReviewPlayback },
+                                pointCardsFirst = !dual && !tabletop && hasReviewPlayback && video?.kind == HighlightKind.Point)
                         }
                         CompositionLocalProvider(LocalDensity provides reviewDensity) {
                             when {
@@ -236,18 +256,26 @@ internal data class StudioActions(
                                 }
                                 dual -> Row(Modifier.fillMaxSize()) {
                                     Box(Modifier.width(reviewWidth).fillMaxHeight()) { reviewPlayer(verticalFold) }
-                                    Spacer(Modifier.width(seam))
+                                    if (verticalFold) Spacer(Modifier.width(seam))
                                     VerticalDivider(color = colors.outlineVariant)
-                                    Surface(Modifier.weight(1f).fillMaxHeight(), color = colors.surfaceContainerLowest) {
+                                    Surface(Modifier.weight(1f).fillMaxHeight(), color = colors.surfaceContainerLow) {
                                         matchDetail()
                                     }
                                 }
                                 else -> Column(Modifier.fillMaxSize()) {
                                     if (hasReviewPlayback) {
-                                        Box(Modifier.weight(0.42f).fillMaxWidth()) { reviewPlayer(true) }
+                                        val comparing = video?.originalRallyWindow() != null
+                                        val playerShare = if (comparing) 0.54f else 0.46f
+                                        val frameWidth = (availableWidth - playerSpacing * 2).coerceAtLeast(0.dp) *
+                                            listOf(0.8f, 0.9f, 1f)[playerWidth]
+                                        val controls = if (comparing) 108.dp else 54.dp
+                                        val playerHeight = frameWidth * (9f / 16f) + playerSpacing * 2 + controls
+                                        Box(Modifier.height(playerHeight.coerceAtMost(availableHeight * playerShare)).fillMaxWidth()) {
+                                            reviewPlayer(true)
+                                        }
                                         HorizontalDivider(color = colors.outlineVariant)
                                     }
-                                    Box(Modifier.weight(if (hasReviewPlayback) 0.58f else 1f)) { matchDetail() }
+                                    Box(Modifier.weight(1f)) { matchDetail() }
                                 }
                             }
                         }
@@ -277,7 +305,16 @@ internal data class StudioActions(
     if (playing != null && validPlayback && !hasReviewPlayback && !settings) {
         Playback(playing, video, act.preview, act.releasePlayback) { previewKey = null }
     }
-    UpdatePrompt(updater, updateOpen) { updateOpen = false }
+    UpdatePrompt(updater, updateOpen, state.workspaceSession,
+        onReauthenticate = { rejected ->
+            updateOpen = false
+            updateLogin = true
+            returnAfterLogin = true
+            settings = true
+            if (rejected != null && state.workspaceSession?.sameLogin(rejected) == true) act.disconnect()
+        },
+        onResumeUpdate = { updateLogin = false; updateOpen = true },
+    ) { updateOpen = false }
     if (reviewLayoutOpen && currentMatch != null) ReviewLayoutDialog(
         playerWidth, reviewSpacing, reviewText,
         setWidth = { playerWidth = it; layoutPrefs.edit { putInt("playerWidth", it) } },

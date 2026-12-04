@@ -1,14 +1,19 @@
 package me.momonong.highlightcraft
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
@@ -17,6 +22,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import java.text.DecimalFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -114,53 +120,55 @@ internal data class HighlightExportAction(
 @Composable internal fun HighlightMatch(
     film: Film, play: (HighlightVideo) -> Unit, chosen: List<String>,
     choose: (List<String>) -> Unit, export: HighlightExportAction, spacing: Dp, reelPlaybackAction: Boolean,
+    playing: HighlightVideo?, pointCardsFirst: Boolean,
 ) {
     val reel = film.highlights.firstOrNull { it.kind == HighlightKind.Reel }
     val points = film.highlights.filter { it.kind == HighlightKind.Point }
     val selected = points.filter { it.filename in chosen }.map { it.filename }
     val busy = export.progress != null
-    Column(Modifier.fillMaxSize()) {
-        LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(horizontal = spacing, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(spacing / 2)) {
-            if (reel != null) item {
-                if (reelPlaybackAction) Button(onClick = { play(reel) },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                    Glyph(Mark.Play, size = 16.dp); Spacer(Modifier.width(8.dp)); Text("播放整場精華")
+    val listState = rememberLazyListState()
+    LaunchedEffect(pointCardsFirst, playing?.filename) {
+        if (pointCardsFirst) {
+            val index = points.indexOfFirst { it.filename == playing?.filename }
+            if (index >= 0) listState.scrollToItem(index)
+        }
+    }
+    val reelActions: @Composable () -> Unit = {
+        if (reel != null) {
+            if (reelPlaybackAction) Button(onClick = { play(reel) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Glyph(Mark.Play, size = 16.dp); Spacer(Modifier.width(8.dp)); Text("播放整場精華")
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(onClick = { export.start(listOf(reel.filename), HighlightDestination.Share) }, enabled = !busy) {
+                    Text("分享整場精華")
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TextButton(onClick = { export.start(listOf(reel.filename), HighlightDestination.Share) }, enabled = !busy) {
-                        Text("分享整場精華")
-                    }
-                    TextButton(onClick = { export.start(listOf(reel.filename), HighlightDestination.Save) }, enabled = !busy) {
-                        Text("儲存整場精華")
-                    }
+                TextButton(onClick = { export.start(listOf(reel.filename), HighlightDestination.Save) }, enabled = !busy) {
+                    Text("儲存整場精華")
                 }
             }
-            item {
-                HorizontalDivider()
-                Spacer(Modifier.height(12.dp))
-                SectionTitle("逐球挑選")
-                if (points.isEmpty()) Subtext("這場比賽只有整場精華。")
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState,
+            contentPadding = PaddingValues(horizontal = spacing, vertical = if (pointCardsFirst) 8.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(spacing / 2)) {
+            if (!pointCardsFirst) {
+                if (reel != null) item(key = "reel-actions") { reelActions() }
+                item(key = "point-heading") {
+                    HorizontalDivider()
+                    Spacer(Modifier.height(12.dp))
+                    SectionTitle("逐球挑選")
+                    if (points.isEmpty()) Subtext("這場比賽只有整場精華。")
+                }
             }
             items(points, key = { it.filename }) { point ->
-                val checked = point.filename in selected
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.weight(1f).heightIn(min = 52.dp).toggleable(checked, enabled = !busy, role = Role.Checkbox) {
-                        choose(if (it) selected + point.filename else selected - point.filename)
-                    }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Checkbox(checked = checked, onCheckedChange = null)
-                        Column {
-                            Text(point.label, fontWeight = FontWeight.Medium)
-                            if (point.start != null && point.end != null) {
-                                Subtext("原片 ${clockTime(point.start)}–${clockTime(point.end)}")
-                            }
-                        }
-                    }
-                    IconButton(onClick = { play(point) },
-                        modifier = Modifier.semantics { contentDescription = "播放${point.label}" }) { Glyph(Mark.Play) }
+                PointCard(point, checked = point.filename in selected, selecting = !busy,
+                    playing = point.filename == playing?.filename, play = { play(point) }) { checked ->
+                    choose(if (checked) selected + point.filename else selected - point.filename)
                 }
-                HorizontalDivider()
             }
+            if (pointCardsFirst && reel != null) item(key = "reel-actions") { reelActions() }
         }
         if (points.isNotEmpty() || busy || export.error != null) {
             HorizontalDivider()
@@ -192,6 +200,70 @@ internal data class HighlightExportAction(
         }
     }
 }
+
+@Composable
+private fun PointCard(
+    point: HighlightVideo, checked: Boolean, selecting: Boolean, playing: Boolean,
+    play: () -> Unit, choose: (Boolean) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.medium,
+        color = if (playing) colors.surfaceContainerHigh else colors.surfaceContainer,
+        border = if (playing) BorderStroke(1.dp, colors.outline) else null,
+        shadowElevation = if (colors.surface.luminance() > 0.5f) 2.dp else 0.dp,
+    ) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).heightIn(min = 54.dp).toggleable(checked, enabled = selecting,
+                role = Role.Checkbox, onValueChange = choose).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Checkbox(checked = checked, onCheckedChange = null, enabled = selecting)
+                Column(Modifier.weight(1f).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(point.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (point.start != null && point.end != null) {
+                            Subtext("原片 ${clockTime(point.start)}–${clockTime(point.end)}")
+                        }
+                        point.score?.let { score ->
+                            Text("精彩度 ${shortDecimal(score)}", color = colors.onSurface,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
+                        }
+                    }
+                    PointPadding(point)
+                }
+            }
+            IconButton(onClick = play, modifier = Modifier.semantics { contentDescription = "播放${point.label}" }) {
+                Glyph(Mark.Play)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PointPadding(point: HighlightVideo) {
+    val window = point.originalRallyWindow() ?: return
+    val before = window.startMs / 1_000.0
+    val after = (window.durationMs - window.endMs) / 1_000.0
+    val colors = MaterialTheme.colorScheme
+    val beforeLabel = shortDecimal(before)
+    val afterLabel = shortDecimal(after)
+    Column(Modifier.fillMaxWidth().padding(top = 3.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(Modifier.fillMaxWidth().height(5.dp).clip(MaterialTheme.shapes.extraSmall)
+            .semantics { contentDescription = "前置緩衝 $beforeLabel 秒，後置緩衝 $afterLabel 秒" }) {
+            if (before > 0) Spacer(Modifier.weight(before.toFloat()).fillMaxHeight().background(colors.tertiary))
+            Spacer(Modifier.weight((window.endMs - window.startMs) / 1_000f).fillMaxHeight().background(colors.outlineVariant))
+            if (after > 0) Spacer(Modifier.weight(after.toFloat()).fillMaxHeight().background(colors.tertiary))
+        }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (before > 0) Text("前 +$beforeLabel 秒", color = colors.tertiary, style = MaterialTheme.typography.labelMedium)
+            if (after > 0) Text("後 +$afterLabel 秒", color = colors.tertiary, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+private fun shortDecimal(value: Double): String = DecimalFormat("0.###").format(value)
 
 internal fun clockTime(seconds: Double): String {
     val total = seconds.toLong()

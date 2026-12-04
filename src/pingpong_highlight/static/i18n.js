@@ -100,6 +100,7 @@
     "desktop.signInLead": ["登入同一帳號即可查看自己的所有影片。你可以用手機上傳比賽原片，再到桌面預覽精華與複核回合。", "Sign in with the same account to see all your videos. Upload match footage from your phone, then preview highlights and review rallies on desktop."],
     "desktop.mobileApp": ["Android 版", "Android app"],
     "desktop.mobileDownload": ["下載 APK", "Download APK"],
+    "desktop.mobileSignIn": ["登入後可下載 APK", "Sign in to download the APK"],
     "desktop.mobileVersion": ["版本 {version}", "Version {version}"],
     "desktop.mobileUnavailable": ["暫時無法取得安裝檔", "Download currently unavailable"],
     "desktop.accountSettings": ["帳號安全", "Account security"],

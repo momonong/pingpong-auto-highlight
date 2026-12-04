@@ -12,6 +12,7 @@ from pathlib import Path
 
 PACKAGE_NAME = "me.momonong.highlightcraft"
 MAX_APK_BYTES = 128 * 1024 * 1024
+MAX_METADATA_BYTES = 8 * 1024
 APK_PACKAGE = re.compile(
     r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='(.*?)'"
     r"(?= platformBuildVersionName=| platformBuildVersionCode=| compileSdkVersion=|$)",
@@ -48,7 +49,19 @@ def sdk_tool(build_tools: Path, tool: str) -> Path:
     return found
 
 
-def prepare_release(apk: Path, output_dir: Path, build_tools: Path) -> tuple[Path, Path]:
+def prepare_release(
+    apk: Path,
+    output_dir: Path,
+    build_tools: Path,
+    *,
+    release_notes: list[str] | None = None,
+) -> tuple[Path, Path]:
+    notes = [note.strip() for note in release_notes or []]
+    if len(notes) > 8 or any(
+        not note or any(unicodedata.category(char) in {"Cc", "Cf", "Cs"} for char in note)
+        for note in notes
+    ):
+        raise ValueError("更新說明須為最多八條可顯示的文字。")
     apksigner = sdk_tool(build_tools, "apksigner")
     aapt2 = sdk_tool(build_tools, "aapt2")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -79,7 +92,6 @@ def prepare_release(apk: Path, output_dir: Path, build_tools: Path) -> tuple[Pat
         ):
             raise ValueError("APK 的 versionName 無效。")
 
-        staged_feed = stage / "latest.json"
         feed = {
             "packageName": PACKAGE_NAME,
             "versionCode": code,
@@ -87,10 +99,13 @@ def prepare_release(apk: Path, output_dir: Path, build_tools: Path) -> tuple[Pat
             "sizeBytes": size,
             "sha256": digest,
         }
-        staged_feed.write_text(
-            json.dumps(feed, ensure_ascii=False, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        extended_feed = feed | {"releaseNotes": notes} if notes else feed
+        manifests = {"latest.json": feed, "latest-v2.json": extended_feed}
+        for filename, manifest in manifests.items():
+            data = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            if len(data) > MAX_METADATA_BYTES:
+                raise ValueError("更新清單超過 8 KiB。")
+            (stage / filename).write_bytes(data)
         artifact = output_dir / f"highlightcraft-{code}.apk"
         latest = output_dir / "latest.json"
         try:
@@ -99,7 +114,8 @@ def prepare_release(apk: Path, output_dir: Path, build_tools: Path) -> tuple[Pat
             if artifact.is_symlink() or fingerprint(artifact) != (size, digest):
                 message = f"versionCode {code} 已對應不同的 APK，請提高 versionCode。"
                 raise ValueError(message) from None
-        os.replace(staged_feed, latest)
+        for filename in manifests:
+            os.replace(stage / filename, output_dir / filename)
     return artifact, latest
 
 
@@ -107,6 +123,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("apk", type=Path, help="已簽署的 HighlightCraft APK")
     parser.add_argument("output_dir", type=Path, help="供 /static/mobile/ 使用的本機輸出目錄")
+    parser.add_argument("--note", action="append", help="可重複指定的更新說明，最多八條")
     parser.add_argument(
         "--build-tools",
         type=Path,
@@ -115,13 +132,14 @@ def main() -> None:
     )
     args = parser.parse_args()
     try:
-        artifact, feed = prepare_release(args.apk, args.output_dir, args.build_tools)
+        artifact, feed = prepare_release(args.apk, args.output_dir, args.build_tools, release_notes=args.note)
     except subprocess.CalledProcessError as error:
         parser.exit(1, f"無法驗證 APK 或讀取套件資訊（{Path(error.cmd[0]).name}）。\n")
     except (ValueError, OSError) as error:
         parser.exit(1, f"{error}\n")
     print(artifact)
     print(feed)
+    print(feed.with_name("latest-v2.json"))
 
 
 if __name__ == "__main__":

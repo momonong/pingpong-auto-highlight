@@ -7,6 +7,24 @@ from pingpong_highlight.config import Settings
 from pingpong_highlight.web import create_app
 
 
+def test_apk_authorization_only_trusts_live_workspace_sessions(tmp_path):
+    settings = Settings(data_dir=tmp_path, upload_token="test-token",
+                        legacy_token_auth_enabled=True, bootstrap_admin_password="test-password-123")
+    with TestClient(create_app(settings)) as client:
+        route = "/api/updates/authorize"
+        assert client.get(route).status_code == 401
+        assert client.get(route, headers={"X-Upload-Token": "test-token"}).status_code == 401
+        assert client.post("/api/auth/login", json={
+            "username": "admin", "password": "test-password-123",
+        }).status_code == 200
+        cookie = client.cookies.get(settings.session_cookie_name)
+        reply = client.get(route)
+        assert reply.status_code == 204
+        assert reply.headers["cache-control"] == "private, no-store"
+        assert client.post("/api/auth/logout").status_code == 204
+        assert client.get(route, headers={"Cookie": f"{settings.session_cookie_name}={cookie}"}).status_code == 401
+
+
 @pytest.mark.parametrize('prefix', ['', '/pingpong-highlight'])
 def test_external_urls_cookie_scope_and_private_cache(tmp_path, prefix):
     settings = Settings(
