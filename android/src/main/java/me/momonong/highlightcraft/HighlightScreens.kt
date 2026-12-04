@@ -19,10 +19,11 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.text.DecimalFormat
+import java.util.Locale
+import kotlin.math.roundToLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -32,6 +33,7 @@ import kotlinx.coroutines.launch
     settings: () -> Unit, library: () -> Unit, refresh: () -> Unit, earlier: () -> Unit,
 ) {
     val matches = state.films.filter { it.source == Source.Job && it.highlights.isNotEmpty() }
+    val groups = matches.groupBy { it.recordingDate }.entries.sortedByDescending { it.key.orEmpty() }
     LazyColumn(state = list, modifier = Modifier.fillMaxSize().semantics { contentDescription = "精華比賽清單" },
         contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
@@ -63,21 +65,27 @@ import kotlinx.coroutines.launch
                 }
             }
         }
-        items(matches, key = { it.key }) { film ->
-            val points = film.highlights.count { it.kind == HighlightKind.Point }
-            val hasReel = film.highlights.any { it.kind == HighlightKind.Reel }
-            val summary = listOfNotNull(if (hasReel) "整場精華" else null,
-                if (points > 0) "$points 段單球" else null).joinToString(" · ")
-            Surface(onClick = { choose(film.key) }, shape = MaterialTheme.shapes.small,
-                color = if (selected == film.key) MaterialTheme.colorScheme.secondaryContainer
-                    else MaterialTheme.colorScheme.surfaceContainerLowest) {
-                Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(film.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-                        Subtext(summary)
+        groups.forEach { (day, recordings) ->
+            item(key = "recording-day/${day.orEmpty()}") {
+                Text(recordingDateLabel(day), Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            items(recordings, key = { it.key }) { film ->
+                val points = film.highlights.count { it.kind == HighlightKind.Point }
+                val hasReel = film.highlights.any { it.kind == HighlightKind.Reel }
+                val summary = listOfNotNull(if (hasReel) "整場精華" else null,
+                    if (points > 0) "$points 段單球" else null).joinToString(" · ")
+                Surface(onClick = { choose(film.key) }, shape = MaterialTheme.shapes.small,
+                    color = if (selected == film.key) MaterialTheme.colorScheme.secondaryContainer
+                        else MaterialTheme.colorScheme.surfaceContainerLowest) {
+                    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(film.title, fontWeight = FontWeight.Medium)
+                            Subtext(summary)
+                        }
+                        Glyph(Mark.Chevron, size = 16.dp)
                     }
-                    Glyph(Mark.Chevron, size = 16.dp)
                 }
             }
         }
@@ -223,14 +231,13 @@ private fun PointCard(
                 Column(Modifier.weight(1f).padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(point.label, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (point.start != null && point.end != null) {
-                            Subtext("原片 ${clockTime(point.start)}–${clockTime(point.end)}")
-                        }
+                        Subtext("原片剪輯 ${sourceWindow(point.start, point.end)}")
                         point.score?.let { score ->
                             Text("精彩度 ${shortDecimal(score)}", color = colors.onSurface,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
                         }
                     }
+                    Subtext("回合 ${sourceWindow(point.rallyStart, point.rallyEnd)}")
                     PointPadding(point)
                 }
             }
@@ -243,24 +250,35 @@ private fun PointCard(
 
 @Composable
 private fun PointPadding(point: HighlightVideo) {
-    val window = point.originalRallyWindow() ?: return
-    val before = window.startMs / 1_000.0
-    val after = (window.durationMs - window.endMs) / 1_000.0
+    val window = point.originalRallyWindow()
+    val before = point.preContextSeconds ?: window?.let { it.startMs / 1_000.0 }
+    val after = point.postContextSeconds ?: window?.let { (it.durationMs - it.endMs) / 1_000.0 }
     val colors = MaterialTheme.colorScheme
-    val beforeLabel = shortDecimal(before)
-    val afterLabel = shortDecimal(after)
+    val beforeLabel = before?.let { "${shortDecimal(it)} 秒" } ?: "未知"
+    val afterLabel = after?.let { "${shortDecimal(it)} 秒" } ?: "未知"
     Column(Modifier.fillMaxWidth().padding(top = 3.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Row(Modifier.fillMaxWidth().height(5.dp).clip(MaterialTheme.shapes.extraSmall)
-            .semantics { contentDescription = "前置緩衝 $beforeLabel 秒，後置緩衝 $afterLabel 秒" }) {
-            if (before > 0) Spacer(Modifier.weight(before.toFloat()).fillMaxHeight().background(colors.tertiary))
-            Spacer(Modifier.weight((window.endMs - window.startMs) / 1_000f).fillMaxHeight().background(colors.outlineVariant))
-            if (after > 0) Spacer(Modifier.weight(after.toFloat()).fillMaxHeight().background(colors.tertiary))
+        if (window != null && before != null && after != null) {
+            Row(Modifier.fillMaxWidth().height(5.dp).clip(MaterialTheme.shapes.extraSmall)
+                .semantics { contentDescription = "前置緩衝 $beforeLabel，後置緩衝 $afterLabel" }) {
+                if (before > 0) Spacer(Modifier.weight(before.toFloat()).fillMaxHeight().background(colors.tertiary))
+                Spacer(Modifier.weight((window.endMs - window.startMs) / 1_000f).fillMaxHeight().background(colors.outlineVariant))
+                if (after > 0) Spacer(Modifier.weight(after.toFloat()).fillMaxHeight().background(colors.tertiary))
+            }
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (before > 0) Text("前 +$beforeLabel 秒", color = colors.tertiary, style = MaterialTheme.typography.labelMedium)
-            if (after > 0) Text("後 +$afterLabel 秒", color = colors.tertiary, style = MaterialTheme.typography.labelMedium)
-        }
+        Subtext("實際保留 · 前 $beforeLabel · 後 $afterLabel")
     }
+}
+
+internal fun recordingDateLabel(day: String?): String = day?.let { "錄影日期 $it" } ?: "錄影日期未知"
+
+private fun sourceWindow(start: Double?, end: Double?): String {
+    if (start == null || end == null) return "未知"
+    fun timestamp(value: Double): String {
+        val milliseconds = (value * 1000).roundToLong()
+        return String.format(Locale.ROOT, "%d:%02d.%03d", milliseconds / 60_000,
+            milliseconds / 1000 % 60, milliseconds % 1000)
+    }
+    return "${timestamp(start)}–${timestamp(end)}"
 }
 
 private fun shortDecimal(value: Double): String = DecimalFormat("0.###").format(value)

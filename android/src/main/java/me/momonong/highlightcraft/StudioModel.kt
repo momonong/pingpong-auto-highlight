@@ -50,6 +50,8 @@ internal data class Film(
     val archiveUploadId: String? = null,
     val highlights: List<HighlightVideo> = emptyList(),
     val technical: MatchTechnicalData? = null,
+    val recordingDate: String? = null,
+    val playbackRevision: String? = null,
 )
 
 internal data class StudioState(
@@ -141,7 +143,8 @@ private fun jobFilm(j: CraftJob): Film {
         j.status == "completed" -> FilmStage.Finished
         else -> FilmStage.Working
     }
-    return Film("job/${j.id}", j.id, j.filename, Source.Job, status, "HighlightCraft 剪輯",
+    val title = j.displayTitle ?: j.recordingTime?.let { "比賽錄影 $it" } ?: "比賽錄影"
+    return Film("job/${j.id}", j.id, title, Source.Job, status, "HighlightCraft 剪輯",
         j.error?.takeIf { it.isNotBlank() } ?: when (j.status) {
             "completed" -> "成品已備妥。"
             "queued" -> "原片已送達，正在等候主機處理。"
@@ -149,7 +152,7 @@ private fun jobFilm(j: CraftJob): Film {
         }, j.progress.toFloat().coerceIn(0f, 1f), action = Action.Workspace, error = j.status == "failed",
         playable = j.previewFilename != null, stage = stage, archive = j.driveArchive,
         archiveUploadId = j.uploadId, highlights = j.videos.filter { it.kind != HighlightKind.Other },
-        technical = j.technical)
+        technical = j.technical, recordingDate = j.recordingDate, playbackRevision = j.mediaRevision)
 }
 
 private fun driveFilm(d: CraftImport): Film {
@@ -184,8 +187,7 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
     private var local = emptyList<TransferItem>()
     private var jobs = emptyList<CraftJob>()
     private var loadedJobPages = 1
-    private data class PlaybackCopy(val owner: String, val jobId: String, val filename: String, val file: File)
-    private var playbackCopy: PlaybackCopy? = null
+    private val playbackCache = PlaybackCache(File(app.cacheDir, "playback"), viewModelScope)
     private var drive = emptyList<CraftImport>()
     private var originals = emptyList<PCloudFile>()
     private var sync: Job? = null
@@ -203,7 +205,7 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
         try {
             val restored = withContext(Dispatchers.IO) {
                 pruneHighlightShares(app.cacheDir)
-                File(app.cacheDir, "playback").listFiles()?.filter { it.lastModified() < System.currentTimeMillis() - 86400000 }?.forEach { it.delete() }
+                playbackCache.prune()
                 sessions.load()
             }
             state.update { it.copy(session = restored) }
@@ -351,10 +353,10 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
             try {
                 TransferService.pauseAll(app)
                 withContext(Dispatchers.IO) { sessions.clear() }
-                clearJobHistory(); drive = emptyList(); drafts = emptyList(); local = emptyList(); originals = emptyList()
                 state.update { it.copy(session = null, films = emptyList(), completedJobs=emptyMap(), cloudFolderUrl = null,
                     hasEarlierJobs = false, loadingEarlierJobs = false, historyError = null,
                     cloudChallenge = null, error = null, syncError = null, refreshing = false, driveArchiveEnabled = null, retryingArchive = null) }
+                clearJobHistory(); drive = emptyList(); drafts = emptyList(); local = emptyList(); originals = emptyList()
                 reloadLocal()
                 try { withContext(Dispatchers.IO) {
                     if (old.cloud != null) cloudApi.logout(old.cloud) else CraftApi(old.base).logout(old)
@@ -403,10 +405,10 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
                     if ((e is CraftApiException && e.statusCode == 401) || (e is PCloudException && e.isSessionExpired)) {
                         TransferService.pauseAll(app)
                         withContext(Dispatchers.IO) { sessions.clearIfCurrent(session) }
-                        clearJobHistory(); drive=emptyList(); drafts=emptyList(); local=emptyList(); originals=emptyList()
                         state.update { it.copy(session=null, films=emptyList(), completedJobs=emptyMap(), refreshing=false,
                             hasEarlierJobs = false, loadingEarlierJobs = false, historyError = null,
                             syncError=null, cloudFolderUrl=null, driveArchiveEnabled=null, retryingArchive=null, error="登入已過期。請用同一個帳號登入以繼續上傳。") }
+                        clearJobHistory(); drive=emptyList(); drafts=emptyList(); local=emptyList(); originals=emptyList()
                         reloadSafely()
                     } else if (earlier) state.update { it.copy(historyError = e.message ?: "無法讀取更早的比賽。") }
                     else state.update { it.copy(syncError = e.message ?: "暫時無法更新影片清單。") }
@@ -417,10 +419,10 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
         }
     }
 
-    private fun clearJobHistory() {
+    private suspend fun clearJobHistory() {
         loadedJobPages = 1
         jobs = emptyList()
-        releasePlayback()
+        playbackCache.clear()
     }
 
     fun receive(sources: List<IntakeSource>) {
@@ -539,40 +541,34 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
         }
     }
 
-    suspend fun preview(film: Film, video: HighlightVideo?, progress: (Long, Long?) -> Unit): File {
-        if (film.source == Source.Draft) return requireNotNull(drafts.firstOrNull { it.id == film.id }?.file)
+    suspend fun preview(film: Film, video: HighlightVideo?, progress: (Long, Long?) -> Unit): PlaybackMedia {
+        if (film.source == Source.Draft) {
+            return PlaybackMedia(requireNotNull(drafts.firstOrNull { it.id == film.id }?.file))
+        }
         val session = requireNotNull(state.value.workspaceSession) { "請先登入剪輯工作區。" }
         val job = requireNotNull(jobs.firstOrNull { it.id == film.id }) { "這場比賽已不在影片庫。" }
         val name = if (video == null) requireNotNull(job.previewFilename) { "這支影片還沒有可播放的成品。" }
             else job.videos.firstOrNull { it.filename == video.filename }?.filename ?: error("這段影片已不在成品清單。")
-        playbackCopy?.takeIf { it.owner == session.owner() && it.jobId == job.id && it.filename == name && it.file.isFile }
-            ?.let { return it.file }
-        var target: File? = null
-        try {
+        fun checkViewer() {
+            check(state.value.workspaceSession == session) { "已切換帳號。" }
+            check(session.expiresAt > System.currentTimeMillis()) { "登入已過期。請重新登入工作區。" }
+        }
+        checkViewer()
+        val key = PlaybackKey(session.owner(), job.id, name, job.mediaRevision)
+        val media = playbackCache.open(key, progress) { file, update ->
             val scope = currentCoroutineContext()
-            val ready = mediaRequest { cancellation ->
-                val dir = File(app.cacheDir, "playback").also { check(it.isDirectory || it.mkdirs()) }
-                val file = File.createTempFile("clip-", ".mp4", dir)
-                target = file
+            mediaRequest { cancellation ->
                 CraftApi(session.base).downloadPreview(session, film.id, name, file, cancellation) { bytes, total ->
                     scope.ensureActive()
-                    check(state.value.session == session) { "已切換帳號。" }
-                    progress(bytes, total)
+                    checkViewer()
+                    update(bytes, total)
                 }
                 scope.ensureActive()
-                check(state.value.session == session) { "已切換帳號。" }
-                file
+                checkViewer()
             }
-            check(state.value.session == session) { "已切換帳號。" }
-            releasePlayback()
-            playbackCopy = PlaybackCopy(session.owner(), job.id, name, ready)
-            return ready
-        } catch (e: Exception) { target?.delete(); throw e }
-    }
-
-    fun releasePlayback() {
-        playbackCopy?.file?.delete()
-        playbackCopy = null
+        }
+        checkViewer()
+        return media
     }
 
     suspend fun prepareHighlights(film: Film, names: List<String>, progress: (String) -> Unit): PreparedHighlightShare {
@@ -586,7 +582,7 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
         try {
             val result = mediaRequest { cancellation ->
                 val api = CraftApi(session.base)
-                prepareHighlightShare(app, job.filename, clips) { file ->
+                prepareHighlightShare(app, film.title, clips) { file ->
                     fun checkOwner() {
                         scope.ensureActive()
                         check(state.value.workspaceSession == session) { "已切換帳號。" }
@@ -607,5 +603,5 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
             throw failure
         }
     }
-    override fun onCleared() { observer.close(); releasePlayback() }
+    override fun onCleared() { observer.close() }
 }

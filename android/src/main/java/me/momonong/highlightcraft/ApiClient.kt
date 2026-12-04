@@ -7,7 +7,12 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.time.DateTimeException
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
 import okhttp3.ConnectionPool
@@ -32,6 +37,10 @@ data class CraftJob(
     val uploadId: String? = null,
     val driveArchive: CraftDriveArchive? = null,
     val technical: MatchTechnicalData? = null,
+    val recordingDate: String? = null,
+    val recordingTime: String? = null,
+    val displayTitle: String? = null,
+    val mediaRevision: String? = null,
 ) {
     val previewFilename: String? get() = videos.firstOrNull()?.filename
 }
@@ -47,10 +56,12 @@ data class HighlightVideo(
     val rallyStart: Double? = null,
     val rallyEnd: Double? = null,
     val score: Double? = null,
+    val preContextSeconds: Double? = null,
+    val postContextSeconds: Double? = null,
 ) {
     val label: String get() = when (kind) {
         HighlightKind.Reel -> "整場精華"
-        HighlightKind.Point -> "第 $number 球"
+        HighlightKind.Point -> if (number != null) "第 $number 球" else "單球精華"
         HighlightKind.Other -> "剪輯"
     }
 }
@@ -96,6 +107,73 @@ private fun JsonObject.nonnegativeNumber(key: String): Double? =
 private fun JsonObject.nonnegativeInt(key: String): Int? =
     get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asString?.toIntOrNull()
         ?.takeIf { it >= 0 }
+
+internal data class SourceDisplay(val date: String?, val time: String?, val title: String?)
+
+private val VIDEO_SUFFIX = Regex("""\.(mp4|mov|m4v|mkv|avi|webm|hevc)$""", RegexOption.IGNORE_CASE)
+private val PIXEL_VIDEO = Regex(
+    """PXL_([0-9]{8})_([0-9]{6})(?:[0-9]{3})?(?:[._~][A-Za-z0-9._~-]+)?""", RegexOption.IGNORE_CASE
+)
+private val MACHINE_NAME = Regex(
+    """[0-9a-f]{24,128}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|""" +
+        """(?:source|upload|video|original)[_-][0-9a-f]{8,128}|""" +
+        """(?:point|highlight|clip)_\d+(?:_rank_\d+)?|(?:best|selected)_points_reel""",
+    RegexOption.IGNORE_CASE,
+)
+private val CAMERA_DAY = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
+private val CLOCK = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
+
+private fun sourceStem(name: String?): String = name.orEmpty().replace('\\', '/')
+    .substringAfterLast('/').trim().replace(VIDEO_SUFFIX, "")
+
+private fun friendlySourceTitle(name: String?): String? = sourceStem(name).takeIf {
+    it.isNotBlank() && it.none(Char::isISOControl) && !it.startsWith("PXL_", ignoreCase = true) &&
+        !MACHINE_NAME.matches(it)
+}
+
+private fun captureDay(value: String?): String? {
+    if (value == null || !CAMERA_DAY.matches(value) || value.startsWith("0000")) return null
+    return try { LocalDate.parse(value).toString() } catch (_: DateTimeException) { null }
+}
+
+private fun captureTime(value: String?): String? = try {
+    value?.let { LocalTime.parse(it).format(CLOCK) }
+} catch (_: DateTimeException) { null }
+
+private fun recordedAt(value: String?): Pair<String?, String?> {
+    if (value == null) return null to null
+    captureDay(value)?.let { return it to null }
+    return try {
+        val parsed = DateTimeFormatter.ISO_DATE_TIME.parse(value.replace(' ', 'T'))
+        captureDay(LocalDate.from(parsed).toString())?.let { it to LocalTime.from(parsed).format(CLOCK) }
+            ?: (null to null)
+    } catch (_: DateTimeException) { null to null }
+}
+
+private fun pixelCapture(name: String?): Pair<String?, String?> {
+    val match = PIXEL_VIDEO.matchEntire(sourceStem(name)) ?: return null to null
+    val (day, time) = match.destructured
+    val date = captureDay("${day.take(4)}-${day.substring(4, 6)}-${day.takeLast(2)}")
+    val clock = captureTime("${time.take(2)}:${time.substring(2, 4)}:${time.takeLast(2)}")
+    return if (date != null && clock != null) date to clock else null to null
+}
+
+internal fun parseSourceDisplay(item: JsonObject): SourceDisplay {
+    val result = item.objectField("result")
+    val media = result?.objectField("media")
+    val names = listOf(item.stringField("source_name"), item.stringField("filename"),
+        result?.stringField("source_name"))
+    val captures = listOf(recordedAt(result?.stringField("recorded_at")),
+        recordedAt(media?.stringField("recorded_at"))) + names.map(::pixelCapture)
+    val date = listOf(item.stringField("recording_date"), result?.stringField("recording_date"),
+        media?.stringField("recording_date")).firstNotNullOfOrNull(::captureDay)
+        ?: captures.firstNotNullOfOrNull { it.first }
+    val time = captureTime(item.stringField("recording_time"))?.takeIf { date != null }
+        ?: captures.firstNotNullOfOrNull { (day, clock) -> clock.takeIf { day == date } }
+    val title = (listOf(item.stringField("display_title"), result?.stringField("display_title")) + names)
+        .firstNotNullOfOrNull(::friendlySourceTitle)
+    return SourceDisplay(date, time, title)
+}
 
 internal fun parseCraftDriveArchive(archive: JsonObject): CraftDriveArchive? {
     val status = when (archive.stringField("status")) {
@@ -210,6 +288,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                 if (item.text("user_id") != session.userId) return@mapNotNull null
                 val progress = item.get("progress")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }
                     ?.asDouble?.takeIf { it.isFinite() } ?: 0.0
+                val display = parseSourceDisplay(item)
                 CraftJob(
                     id = item.id("id"),
                     filename = item.text("filename") ?: "影片",
@@ -221,6 +300,10 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                     uploadId = item.text("upload_id")?.takeIf(API_ENTITY_ID::matches),
                     driveArchive = item.objectField("drive_archive")?.let(::parseCraftDriveArchive),
                     technical = item.objectField("result")?.let(::parseMatchTechnicalData),
+                    recordingDate = display.date,
+                    recordingTime = display.time,
+                    displayTitle = display.title,
+                    mediaRevision = item.stringField("updated_at"),
                 )
             }
             val end = offset + rows.size
@@ -557,7 +640,9 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                     val rallyEnd = timing?.nonnegativeNumber("rally_end")
                         ?.takeIf { rallyStart != null && end != null && it > rallyStart && it <= end }
                     HighlightVideo(name, HighlightKind.Point, number, start?.takeIf { end != null }, end,
-                        rallyStart?.takeIf { rallyEnd != null }, rallyEnd, timing?.nonnegativeNumber("score"))
+                        rallyStart?.takeIf { rallyEnd != null }, rallyEnd, timing?.nonnegativeNumber("score"),
+                        preContextSeconds = timing?.nonnegativeNumber("pre_context_seconds"),
+                        postContextSeconds = timing?.nonnegativeNumber("post_context_seconds"))
                 }
                 else -> HighlightVideo(name, HighlightKind.Other)
             }

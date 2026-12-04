@@ -6,7 +6,7 @@
 
 桌面「實驗回看」可播放原速精華，並對照入選、淘汰、漏抓與歷史高分的剪點及評分。登入實驗擁有者帳號後可見該批實片與訓練資料進度。[開啟實驗回看](https://momonong.me/pingpong/experiment)
 
-Git/source 研究材料版本為 **1.8.2**。沿用 1.4.2 收錄的[E0 研究材料入口](docs/research/2026-10-27-e0-materials/README.md)。內容提供去識別的 E0 研究模板：抽樣規格、盲化空表、匯入契約、controller／tool／budget／MCP 契約與三條明標為 synthetic 的走讀。本次 E0 的原片、人工 labels、來源對照與執行 receipts 留在本機，不隨 Git 公開；空表與合成走讀不代表已完成模型執行或選球品質驗證。
+Git/source 研究材料版本為 **1.8.3**。沿用 1.4.2 收錄的[E0 研究材料入口](docs/research/2026-10-27-e0-materials/README.md)。內容提供去識別的 E0 研究模板：抽樣規格、盲化空表、匯入契約、controller／tool／budget／MCP 契約與三條明標為 synthetic 的走讀。本次 E0 的原片、人工 labels、來源對照與執行 receipts 留在本機，不隨 Git 公開；空表與合成走讀不代表已完成模型執行或選球品質驗證。
 
 固定回合剪輯與已接受決策的套用流程見[剪輯實驗](docs/rally-edit-experiment.md)。提供單播放器試看、獨立回饋保存、固定素材比較與可重跑的合輯預覽；不修改精彩排名。
 
@@ -312,7 +312,7 @@ docker compose -f compose.yaml -f compose.deploy.yaml up -d --wait
 
 ## 在 4090／其他 NVIDIA 電腦使用已發佈 image
 
-本節保留歷史 image 參照 `docker.io/momonong/pingpong-auto-highlight:1.4.0`，包含個人帳號、資料歸屬、Google Drive 匯入與中英介面。`compose.release.yaml` 是 pull-only 設定，預設 image 仍為 1.4.0；source 研究材料版本與 image 版本分開。本輪未 build/push 新 Docker image，未查核 registry 現況，不能假定 `1.8.2` image 可 pull。部署時以發佈流程驗證的 `data/published-image.txt` digest 為準，並另核 registry 中的實際可用版本。RTX 5090 Laptop 與 RTX 4090 Desktop 都使用同一個 `linux/amd64` image；image 不包含 NVIDIA driver，啟動時由主機的 NVIDIA Container Toolkit 提供 NVDEC／NVENC 所需元件，因此不要建立 `5090` 或 `4090` 專用 tag。
+本節保留歷史 image 參照 `docker.io/momonong/pingpong-auto-highlight:1.4.0`，包含個人帳號、資料歸屬、Google Drive 匯入與中英介面。`compose.release.yaml` 是 pull-only 設定，預設 image 仍為 1.4.0；source 研究材料版本與 image 版本分開。本輪未 build/push 新 Docker image，未查核 registry 現況，不能假定 `1.8.3` image 可 pull。部署時以發佈流程驗證的 `data/published-image.txt` digest 為準，並另核 registry 中的實際可用版本。RTX 5090 Laptop 與 RTX 4090 Desktop 都使用同一個 `linux/amd64` image；image 不包含 NVIDIA driver，啟動時由主機的 NVIDIA Container Toolkit 提供 NVDEC／NVENC 所需元件，因此不要建立 `5090` 或 `4090` 專用 tag。
 
 逐球素材庫、跨影片集錦與 pCloud 封存目前保存在 `codex/preserve-local-20260907` 分支，未包含在 1.4.0。曾使用該開發分支的資料目錄，請先依部署手冊的相容性說明處理；首次試用 1.4.0 建議使用獨立資料目錄。
 

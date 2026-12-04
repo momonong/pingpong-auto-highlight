@@ -5,6 +5,7 @@ import hashlib
 import json
 import time
 from pathlib import Path
+from urllib.parse import unquote
 
 import anyio
 from fastapi import Request
@@ -293,7 +294,9 @@ def test_resumable_upload_checksum_and_job_completion(tmp_path: Path) -> None:
             headers={"X-Upload-Token": "test-secret"},
         )
         assert attachment.status_code == 200
-        assert attachment.headers["content-disposition"].startswith("attachment;")
+        assert unquote(attachment.headers["content-disposition"]) == (
+            "attachment; filename*=utf-8''phone_整場精華.mp4"
+        )
 
         source = client.get(
             f"/api/jobs/{job_id}/source",

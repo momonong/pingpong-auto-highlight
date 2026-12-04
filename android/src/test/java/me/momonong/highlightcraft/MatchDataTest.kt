@@ -5,6 +5,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MatchDataTest {
+    @Test fun recordingDisplayPrefersValidatedCaptureMetadataAndHidesOpaqueNames() {
+        val item = JsonParser.parseString(
+            """{"filename":"dd7fb7c3cc4a94ee39791b174552234f.mp4","created_at":"2026-12-04T11:22:33Z",
+                "result":{"recording_date":"2026-02-29","recorded_at":"2026-12-02T23:55:00-05:00",
+                "display_title":"下半場.mp4"}}"""
+        ).asJsonObject
+        assertEquals(SourceDisplay("2026-12-02", "23:55:00", "下半場"), parseSourceDisplay(item))
+        item.remove("result")
+        assertEquals(SourceDisplay(null, null, null), parseSourceDisplay(item))
+    }
+
+    @Test fun pixelLegacyDateAndTimeRequireARealCalendarDayAndClock() {
+        val item = JsonParser.parseString(
+            """{"filename":"PXL_20240229_230015987.MP.mp4","created_at":"2026-12-04"}"""
+        ).asJsonObject
+        assertEquals(SourceDisplay("2024-02-29", "23:00:15", null), parseSourceDisplay(item))
+        item.addProperty("filename", "PXL_20230229_250015987.mp4")
+        assertEquals(SourceDisplay(null, null, null), parseSourceDisplay(item))
+    }
+
     @Test fun privateArchiveRetainsOnlyItsOwnGoogleDriveDestination() {
         val archive = JsonParser.parseString(
             """{"status":"archived","drive_file_id":"aBcDeFgHiJkLmN","filename":"決賽.mp4",

@@ -72,6 +72,7 @@ from pingpong_highlight.pipeline.media import (
     build_selected_reel,
 )
 from pingpong_highlight.pipeline.processor import HighlightProcessor
+from pingpong_highlight.source_display import source_display_metadata
 from pingpong_highlight.uploads import UploadError, UploadStore
 
 TUS_VERSION = "1.0.0"
@@ -481,6 +482,27 @@ def _drive_archive_payload(
     return payload
 
 
+def _result_download_name(file: dict[str, Any], source: dict[str, str | None]) -> str:
+    filename = file["name"]
+    if not filename.lower().endswith(".mp4"):
+        return filename
+    point = POINT_FILENAME.fullmatch(filename)
+    if file.get("kind") == "reel" or filename == "best_points_reel.mp4":
+        label = "整場精華"
+    elif point and int(point[1] or point[2]) > 0:
+        number = int(point[1] or point[2])
+        label = f"第 {number} 球"
+    elif file.get("kind") in {"point", "clip"}:
+        label = "單球精華"
+    else:
+        return filename
+    title = source["display_title"]
+    if not title and source["recording_time"]:
+        title = f"比賽錄影 {source['recording_time']}"
+    title = re.sub(r'[\\/:*?"<>|]', "-", title or "比賽錄影")[:120].strip(" .") or "比賽錄影"
+    return "_".join(part for part in (source["recording_date"], title, label) if part) + ".mp4"
+
+
 def _job_payload(
     record: JobRecord,
     *,
@@ -490,12 +512,14 @@ def _job_payload(
     root_path: str = "",
 ) -> dict[str, Any]:
     result = record.result
+    display = source_display_metadata(upload.filename if upload is not None else None, result or {})
     if result:
         result = dict(result)
         result["files"] = [
             item
             | {
                 "url": f"{root_path}/api/jobs/{record.id}/files/{quote(item['name'])}",
+                "download_name": _result_download_name(item, display),
             }
             for item in result.get("files", [])
         ]
@@ -509,6 +533,7 @@ def _job_payload(
         "result": result,
         "created_at": record.created_at,
         "updated_at": record.updated_at,
+        **display,
     }
     if upload is not None:
         payload["filename"] = upload.filename
@@ -754,7 +779,7 @@ def create_app(
 
     app = FastAPI(
         title="Ping-Pong Auto Highlight",
-        version="1.8.2",
+        version="1.8.3",
         lifespan=lifespan,
         root_path=settings.root_path,
         docs_url=None,
@@ -1676,8 +1701,9 @@ def create_app(
         job = owned_job(job_id, user)
         if not job.result:
             raise HTTPException(status_code=404, detail="Result not found")
-        allowed = {item["name"] for item in job.result.get("files", [])}
-        if filename not in allowed:
+        items = job.result.get("files", [])
+        item = next((item for item in items if item["name"] == filename), None)
+        if item is None:
             raise HTTPException(status_code=404, detail="Result file not found")
         job_dir = (settings.outputs_dir / job_id).resolve()
         path = (job_dir / filename).resolve()
@@ -1690,11 +1716,17 @@ def create_app(
                 media_type=media_type,
                 filename=filename if download else None,
             )
+        download_name = None
+        if download:
+            upload = database.get_upload(job.upload_id)
+            original = upload.filename if upload is not None else None
+            display = source_display_metadata(original, job.result)
+            download_name = _result_download_name(item, display)
         return MediaFileResponse(
             path,
             request,
             media_type=media_type,
-            filename=filename if download else None,
+            filename=download_name,
         )
 
     @app.get("/")

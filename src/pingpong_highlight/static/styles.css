@@ -517,3 +517,15 @@ kbd { padding: 2px 3px; border: 1px solid var(--line); border-radius: 4px; backg
 
 .job-archive-slot :is(button, a) { min-height: 32px; }
 .job-archive-receipt > a { display: inline-flex; align-items: center; }
+
+.recording-group h4 {
+  margin: 10px 0 0;
+  padding: 8px 0 4px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.recording-group + .recording-group { margin-top: 10px; }
+.candidate-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.candidate-actions > a { display: inline-flex; align-items: center; }

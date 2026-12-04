@@ -53,10 +53,11 @@ internal data class StudioActions(
     val acknowledge: () -> Unit = {},
     val consumedSuggestion: () -> Unit = {},
     val workspace: () -> Unit = {},
-    val preview: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> File = { f, _, _ -> requireNotNull(f.file) },
+    val preview: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> PlaybackMedia = { f, _, _ ->
+        PlaybackMedia(requireNotNull(f.file))
+    },
     val exportHighlights: suspend (Film, List<String>, HighlightDestination, (String) -> Unit) -> Unit = { _, _, _, _ -> },
     val earlierJobs: () -> Unit = {},
-    val releasePlayback: () -> Unit = {},
 )
 
 @Composable internal fun StudioApp(
@@ -303,7 +304,7 @@ internal data class StudioActions(
         }
     }
     if (playing != null && validPlayback && !hasReviewPlayback && !settings) {
-        Playback(playing, video, act.preview, act.releasePlayback) { previewKey = null }
+        Playback(playing, video, act.preview) { previewKey = null }
     }
     UpdatePrompt(updater, updateOpen, state.workspaceSession,
         onReauthenticate = { rejected ->

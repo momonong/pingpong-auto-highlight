@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.activity.compose.LocalActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -283,7 +282,7 @@ import kotlinx.coroutines.delay
 }
 
 @Composable internal fun Playback(film: Film, video: HighlightVideo?,
-    prepare: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> File, release: () -> Unit, close: () -> Unit) {
+    prepare: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> PlaybackMedia, close: () -> Unit) {
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(modifier = Modifier.padding(12.dp).widthIn(max = 860.dp), shape = RoundedCornerShape(12.dp)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -291,7 +290,7 @@ import kotlinx.coroutines.delay
                     overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                 BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Box(Modifier.heightIn(max = (maxHeight - 110.dp).coerceAtLeast(80.dp))) {
-                        PlaybackSurface(film, video, prepare, release)
+                        PlaybackSurface(film, video, prepare)
                     }
                 }
                 TextButton(onClick = close, modifier = Modifier.align(Alignment.End)) { Text("關閉播放器") }
@@ -302,19 +301,20 @@ import kotlinx.coroutines.delay
 
 @Composable internal fun PlaybackSurface(
     film: Film, video: HighlightVideo?,
-    prepare: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> File, release: () -> Unit,
+    prepare: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> PlaybackMedia,
     widthFraction: Float = 1f,
     window: ClipPlaybackWindow? = null,
 ) {
     val name = video?.filename
-    var file by remember(film.key, name) { mutableStateOf<File?>(null) }
-    var info by remember(film.key, name) { mutableStateOf("正在準備影片…") }
-    var downloadFailed by remember(film.key, name) { mutableStateOf(false) }
-    var decodingError by remember(film.key, name, window) { mutableStateOf<String?>(null) }
+    val revision = film.playbackRevision
+    var media by remember(film.key, name, revision) { mutableStateOf<PlaybackMedia?>(null) }
+    var info by remember(film.key, name, revision) { mutableStateOf("正在開啟影片…") }
+    var downloadFailed by remember(film.key, name, revision) { mutableStateOf(false) }
+    var decodingError by remember(film.key, name, revision, window) { mutableStateOf<String?>(null) }
     val prepareCurrent by rememberUpdatedState(prepare)
-    LaunchedEffect(film.key, name) {
+    LaunchedEffect(film.key, name, revision) {
         try {
-            file = prepareCurrent(film, video) { count, total ->
+            media = prepareCurrent(film, video) { count, total ->
                 info = "正在下載剪輯  ${byteLabel(count)}" + (total?.let { " / ${byteLabel(it)}" } ?: "")
             }
         } catch (e: CancellationException) {
@@ -324,14 +324,7 @@ import kotlinx.coroutines.delay
             downloadFailed = true
         }
     }
-    val activity = LocalActivity.current
-    val releaseCurrent by rememberUpdatedState(release)
-    DisposableEffect(film.key, name) {
-        onDispose {
-            if (film.source == Source.Job && activity?.isChangingConfigurations != true) releaseCurrent()
-        }
-    }
-    val current = file
+    val current = media
     PlaybackFrame(widthFraction) {
         val error = decodingError
         if (current == null || downloadFailed || error != null) {
@@ -341,8 +334,15 @@ import kotlinx.coroutines.delay
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
         } else {
-            key(current, window) {
-                VideoFile(current, window) { decodingError = it }
+            key(current.file) {
+                VideoFile(current.file, window) { decodingError = it }
+            }
+            if (current.fromCache) {
+                Surface(Modifier.align(Alignment.TopEnd).padding(8.dp), shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                    Text("本機快取", Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall)
+                }
             }
         }
     }
@@ -367,9 +367,12 @@ internal fun HighlightVideo.originalRallyWindow(): ClipPlaybackWindow? {
 private fun VideoFile(file: File, window: ClipPlaybackWindow?, fail: (String) -> Unit) {
     var player by remember { mutableStateOf<VideoView?>(null) }
     var controller by remember { mutableStateOf<MediaController?>(null) }
+    var prepared by remember { mutableStateOf<MediaPlayer?>(null) }
     var clipEnd by remember { mutableStateOf<Int?>(null) }
     var position by rememberSaveable { mutableIntStateOf(window?.startMs ?: 0) }
     var resumePlaying by rememberSaveable { mutableStateOf(true) }
+    var appliedWindow by remember { mutableStateOf(window) }
+    val onFailure by rememberUpdatedState(fail)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val resumed = { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
     DisposableEffect(lifecycle) {
@@ -397,42 +400,53 @@ private fun VideoFile(file: File, window: ClipPlaybackWindow?, fail: (String) ->
             delay(if (playing) 16 else 80)
         }
     }
+    LaunchedEffect(player, prepared, controller, window) {
+        val view = player ?: return@LaunchedEffect
+        val media = prepared ?: return@LaunchedEffect
+        val controls = controller ?: return@LaunchedEffect
+        val switchMode = window != appliedWindow
+        appliedWindow = window
+        val start = window?.startMs ?: 0
+        val end = window?.endMs?.coerceAtMost(view.duration)
+        if (end != null && start >= end) {
+            onFailure("這支影片的長度與回合時間不符。")
+            return@LaunchedEffect
+        }
+        clipEnd = end
+        fun seek(milliseconds: Int) = media.seekTo(milliseconds.toLong(), MediaPlayer.SEEK_CLOSEST)
+        if (end == null) controls.setMediaPlayer(view)
+        else controls.setMediaPlayer(object : MediaController.MediaPlayerControl by view {
+            override fun getDuration(): Int = end - start
+            override fun getCurrentPosition(): Int = (view.currentPosition - start).coerceIn(0, duration)
+            override fun seekTo(pos: Int) = seek((start + pos).coerceIn(start, end - 1))
+            override fun start() {
+                if (view.currentPosition >= end) seek(start)
+                view.start()
+            }
+        })
+        val target = if (switchMode || position < start || (end != null && position >= end)) start else position
+        if (switchMode) resumePlaying = true
+        position = target
+        media.setOnSeekCompleteListener(null)
+        if (view.currentPosition == target) {
+            if (resumePlaying && resumed()) view.start()
+        } else {
+            if (view.isPlaying) view.pause()
+            media.setOnSeekCompleteListener {
+                media.setOnSeekCompleteListener(null)
+                if (resumePlaying && resumed()) view.start()
+            }
+            seek(target)
+        }
+    }
     AndroidView(factory = { context ->
         val view = VideoView(context)
         val controls = MediaController(context)
         view.setMediaController(controls)
         controls.setAnchorView(view)
-        view.setOnPreparedListener { media ->
-            if (window == null) {
-                view.seekTo(position)
-                if (resumePlaying && resumed()) view.start()
-            } else {
-                val start = window.startMs
-                val end = minOf(window.endMs, view.duration)
-                if (start >= end) {
-                    fail("這支影片的長度與回合時間不符。")
-                    return@setOnPreparedListener
-                }
-                clipEnd = end
-                fun seekClip(milliseconds: Int) = media.seekTo(milliseconds.toLong(), MediaPlayer.SEEK_CLOSEST)
-                controls.setMediaPlayer(object : MediaController.MediaPlayerControl by view {
-                    override fun getDuration(): Int = end - start
-                    override fun getCurrentPosition(): Int = (view.currentPosition - start).coerceIn(0, duration)
-                    override fun seekTo(pos: Int) = seekClip((start + pos).coerceIn(start, end - 1))
-                    override fun start() {
-                        if (view.currentPosition >= end) seekClip(start)
-                        view.start()
-                    }
-                })
-                media.setOnSeekCompleteListener {
-                    media.setOnSeekCompleteListener(null)
-                    if (resumePlaying && resumed()) view.start()
-                }
-                seekClip(position.takeIf { it in start until end } ?: start)
-            }
-        }
+        view.setOnPreparedListener { prepared = it }
         view.setOnErrorListener { _, _, _ ->
-            fail("此裝置無法解碼這支影片。可從工作區下載成品。")
+            onFailure("此裝置無法解碼這支影片。可從工作區下載成品。")
             true
         }
         player = view

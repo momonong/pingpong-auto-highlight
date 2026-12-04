@@ -40,7 +40,7 @@ function renderActivity(imports, uploads, jobs) {
       .filter((job) => job.status === "completed" && job.result)
       .map((job) => ({
         id: job.id,
-        sourceName: job.result.source_name,
+        sourceName: jobDisplayTitle(job),
         duration: job.result.media?.duration ?? null,
       })),
   ]);

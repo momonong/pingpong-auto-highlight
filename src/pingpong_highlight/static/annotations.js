@@ -299,7 +299,7 @@ async function deleteAnnotationWorkspaceItem(button) {
 
 function renderAnnotationDevJob(job, index) {
   const result = job.result;
-  const filename = result?.source_name || job.source_name || job.filename || t("video.fallbackName", { id: String(job.upload_id || job.id).slice(0, 8) });
+  const filename = jobDisplayTitle(job);
   const duration = Number.isFinite(result?.media?.duration)
     ? t("video.sourceDuration", { duration: formatDuration(result.media.duration) })
     : t("video.completed");

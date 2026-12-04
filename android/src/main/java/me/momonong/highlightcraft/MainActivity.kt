@@ -98,7 +98,7 @@ class MainActivity : ComponentActivity() {
                         val session = state.session
                         val url = if (session?.cloud != null) state.cloudFolderUrl ?: session.cloud.privateWebUrl else session?.base
                         openWorkspace(url)
-                    }, preview = studio::preview, releasePlayback = studio::releasePlayback, earlierJobs = studio::loadEarlierJobs,
+                    }, preview = studio::preview, earlierJobs = studio::loadEarlierJobs,
                     exportHighlights = { film, clips, destination, progress ->
                         val session = requireNotNull(studio.screen.value.workspaceSession) { "請先登入剪輯工作區。" }
                         val prepared = studio.prepareHighlights(film, clips, progress)

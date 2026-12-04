@@ -20,7 +20,7 @@ async function shareOrSave(button) {
   const userId = currentUser?.id;
   const signal = requestController.signal;
   const path = button.dataset.url;
-  const filename = button.dataset.filename || "best_points_reel.mp4";
+  const filename = button.dataset.filename || `${t("recording.reelFile")}.mp4`;
   const fallbackUrl = fileAccessUrl(path, { download: true });
   if (!navigator.share) {
     triggerDownload(fallbackUrl, filename);
@@ -70,58 +70,66 @@ function candidateRange(start, end) {
     : t("candidate.unknown");
 }
 
+function pointFileNumber(file) {
+  const match = /^(?:(?:point|highlight)_(\d+)_rank_\d+|clip_(\d+))\.mp4$/i.exec(file.name);
+  return match ? Number(match[1] || match[2]) : null;
+}
+
+function pointResultFiles(files) {
+  return files.filter((file) => file.kind === "point" || file.kind === "clip" ||
+    (file.kind == null && pointFileNumber(file) !== null));
+}
+
 function renderCandidateReview(result, jobId) {
   const points = Array.isArray(result.points) ? result.points : [];
-  const candidates = Array.isArray(result.candidates) && result.candidates.length ? result.candidates : points;
-  if (!candidates.length) return "";
-  const files = Array.isArray(result.files) ? result.files : [];
-  const pointFiles = new Map(files.flatMap((file) => {
-    const match = /^(?:(?:point|highlight)_(\d+)_rank_\d+|clip_(\d+))\.mp4$/i.exec(file.name);
-    return match ? [[Number(match[1] || match[2]), file]] : [];
-  }));
+  const candidates = Array.isArray(result.candidates) ? result.candidates : [];
+  const files = pointResultFiles(Array.isArray(result.files) ? result.files : []);
   const rallyKey = (point) => Number.isFinite(point.rally_start) && Number.isFinite(point.rally_end)
     ? `${Math.round(point.rally_start * 1000)}:${Math.round(point.rally_end * 1000)}`
     : null;
-  const byRally = new Map();
-  const byPoint = new Map();
-  points.forEach((point, index) => {
-    const entry = { point, file: pointFiles.get(index + 1) };
-    const key = rallyKey(point);
-    if (key !== null) byRally.set(key, entry);
-    byPoint.set(point, entry);
-  });
+  const selectedRallies = new Set(points.map(rallyKey).filter((key) => key !== null));
+  const byNumber = new Map(files.map((file, index) => [pointFileNumber(file) || index + 1, file]));
+  const numbers = [...new Set([...points.map((_, index) => index + 1), ...byNumber.keys()])]
+    .sort((left, right) => left - right);
+  const rows = [
+    ...numbers.map((number) => ({ point: points[number - 1] || {}, number, file: byNumber.get(number) })),
+    ...candidates.flatMap((candidate, index) =>
+      candidate.selection !== "selected" || !selectedRallies.has(rallyKey(candidate))
+        ? [{ point: {}, candidate, number: index + 1 }]
+        : []),
+  ];
+  if (!rows.length) return "";
   const seconds = (value) => Number.isFinite(value) && value >= 0
     ? t("candidate.seconds", { value: value.toFixed(3) })
     : t("candidate.unknown");
-  const rowData = candidates.map((candidate, index) => {
-    const matched = byPoint.get(candidate) ||
-      (candidate.selection == null || candidate.selection === "selected" ? byRally.get(rallyKey(candidate)) : null);
-    const point = matched?.point;
-    const rawStart = point?.clip_start ?? point?.start;
-    const rawEnd = point?.clip_end ?? point?.end;
-    const rallyStart = candidate.rally_start ?? point?.rally_start;
-    const rallyEnd = candidate.rally_end ?? point?.rally_end;
+  const rowData = rows.map(({ point, candidate, number, file }) => {
+    const rawStart = point.clip_start ?? point.start;
+    const rawEnd = point.clip_end ?? point.end;
+    const rallyStart = candidate?.rally_start ?? point.rally_start;
+    const rallyEnd = candidate?.rally_end ?? point.rally_end;
     const cut = candidateRange(rawStart, rawEnd);
     const rally = candidateRange(rallyStart, rallyEnd);
+    const hasBounds = cut !== t("candidate.unknown") && rally !== t("candidate.unknown")
+      && rawStart <= rallyStart && rallyEnd <= rawEnd;
     const params = {
-      before: seconds(point?.pre_context_seconds),
-      after: seconds(point?.post_context_seconds),
+      before: seconds(point.pre_context_seconds ?? (hasBounds ? rallyStart - rawStart : null)),
+      after: seconds(point.post_context_seconds ?? (hasBounds ? rawEnd - rallyEnd : null)),
     };
-    const file = matched?.file;
-    const sourceRange = Number.isFinite(rawStart) && Number.isFinite(rawEnd) && rawStart >= 0 && rawEnd > rawStart;
-    const rallyRange = Number.isFinite(rallyStart) && Number.isFinite(rallyEnd) && rallyStart >= 0 && rallyEnd > rallyStart;
+    const sourceRange = cut !== t("candidate.unknown");
+    const rallyRange = rally !== t("candidate.unknown");
     const url = file?.url || ((sourceRange || rallyRange) ? `/api/jobs/${encodeURIComponent(jobId)}/source` : null);
     return {
-      label: t("candidate.entry", { number: index + 1 }),
+      label: t(candidate ? "candidate.entry" : "result.pointDownload", { number }),
       cut, rally, padding: t("candidate.paddingValues", params),
       url: url ? fileAccessUrl(url) : "",
+      download: file?.url ? fileAccessUrl(file.url, { download: true }) : "",
       from: file ? null : sourceRange ? rawStart : rallyRange ? rallyStart : null,
       to: file ? null : sourceRange ? rawEnd : rallyRange ? rallyEnd : null,
       sourceOnly: !file && !sourceRange && rallyRange,
     };
   });
   return `<details class="candidate-review">
-    <summary>${t("candidate.heading", { count: candidates.length })}</summary>
+    <summary>${t("candidate.heading", { count: rows.length })}</summary>
     <div class="candidate-body">
       <ul class="candidate-list" aria-label="${t("candidate.select")}">${rowData.map((entry, index) =>
         `<li><button type="button" data-candidate-pick="${index}" aria-pressed="false">
@@ -136,7 +144,10 @@ function renderCandidateReview(result, jobId) {
         <div><dt>${t("candidate.padding")}</dt><dd data-candidate-padding></dd></div>
       </dl>
       <p class="candidate-note" data-candidate-note hidden>${t("candidate.noCut")}</p>
-      <button type="button" class="candidate-play secondary" hidden>${t("candidate.open")}</button>
+      <div class="candidate-actions">
+        <button type="button" class="candidate-play secondary" hidden>${t("candidate.open")}</button>
+        <a class="candidate-download button" download hidden>${t("candidate.download")}</a>
+      </div>
       <video controls preload="metadata" playsinline hidden></video>
       <p class="candidate-note" data-candidate-error role="status" hidden>${t("candidate.videoError")}</p>
       <template data-candidate-data>${escapeHtml(JSON.stringify(rowData))}</template>
@@ -153,6 +164,7 @@ function bindCandidateReview(job) {
   const error = panel.querySelector("[data-candidate-error]");
   const video = panel.querySelector("video");
   const play = panel.querySelector(".candidate-play");
+  const download = panel.querySelector(".candidate-download");
   let selected;
   const stop = () => {
     if (video.hasAttribute("src")) {
@@ -173,6 +185,9 @@ function bindCandidateReview(job) {
     }
     note.hidden = !selected.sourceOnly;
     play.hidden = !selected.url;
+    download.hidden = !selected.download;
+    if (selected.download) download.href = selected.download;
+    else download.removeAttribute("href");
     video.setAttribute("aria-label", selected.label);
   };
   list.addEventListener("click", (event) => {
@@ -203,38 +218,31 @@ function bindCandidateReview(job) {
 function renderResultPanel(result, jobId, sourceName) {
   const files = Array.isArray(result?.files) ? result.files : [];
   const reel = files.find((file) => file.kind === "reel");
-  const pointFiles = files.filter((file) => file.kind === "point" || file.kind === "clip");
+  const pointFiles = pointResultFiles(files);
   const analysis = files.find((file) => file.kind === "analysis");
-  if (!reel) {
-    return files.length
-      ? `<div class="downloads">${files
-      .map((file) => {
-        const url = fileAccessUrl(file.url, { download: true });
-        return `<a href="${escapeHtml(url)}" download>${escapeHtml(file.name)}</a>`;
-      })
-      .join("")}</div>`
-      : "";
-  }
-
-  const previewUrl = fileAccessUrl(reel.url);
-  const downloadUrl = fileAccessUrl(reel.url, { download: true });
-  const webShareAvailable = typeof navigator.share === "function";
-  const shareAction = webShareAvailable
-    ? `<button class="share-button" type="button" data-url="${escapeHtml(reel.url)}" data-filename="${escapeHtml(reel.name)}">${t("result.shareSave")}</button>`
-    : "";
-  const saveHint = webShareAvailable
-    ? t("result.mobileSaveHint")
-    : t("result.downloadSaveHint");
   const pointLinks = pointFiles
     .map((file, index) => {
       const url = fileAccessUrl(file.url, { download: true });
-      return `<a href="${escapeHtml(url)}" download>${t("result.pointDownload", { number: index + 1 })}</a>`;
+      return `<a href="${escapeHtml(url)}" download>${t("result.pointDownload", { number: pointFileNumber(file) || index + 1 })}</a>`;
     })
     .join("");
   const analysisLink = analysis
     ? `<a href="${escapeHtml(fileAccessUrl(analysis.url, { download: true }))}" download>${t("result.analysis")}</a>`
     : "";
 
+  if (!reel) {
+    return pointLinks || analysisLink ? `<div class="downloads">${pointLinks}${analysisLink}</div>` : "";
+  }
+
+  const previewUrl = fileAccessUrl(reel.url);
+  const downloadUrl = fileAccessUrl(reel.url, { download: true });
+  const webShareAvailable = typeof navigator.share === "function";
+  const shareAction = webShareAvailable
+    ? `<button class="share-button" type="button" data-url="${escapeHtml(reel.url)}" data-filename="${escapeHtml(reel.download_name || "")}">${t("result.shareSave")}</button>`
+    : "";
+  const saveHint = webShareAvailable
+    ? t("result.mobileSaveHint")
+    : t("result.downloadSaveHint");
   const open = expandedResultJobIds.has(jobId) ? " open" : "";
   return `<div class="job-reel"><a class="quick-download" href="${escapeHtml(downloadUrl)}" download>${t("result.downloadMp4")}</a><details class="result-panel" data-result-job-id="${escapeHtml(jobId)}"${open}>
     <summary class="reel-heading">
@@ -406,10 +414,24 @@ async function retryDriveArchive(button) {
   }
 }
 
+function jobDisplayTitle(job) {
+  return job.display_title || (job.recording_time
+    ? t("recording.titleWithTime", { time: job.recording_time })
+    : t("recording.title"));
+}
+
+function recordingGroupLabel(day) {
+  if (!day) return t("recording.unknownDate");
+  const date = new Date(`${day}T00:00:00Z`);
+  const value = new Intl.DateTimeFormat(i18n.locale(), { dateStyle: "long", timeZone: "UTC" })
+    .format(date);
+  return t("recording.date", { date: value });
+}
+
 function renderJob(job, { admin = false } = {}) {
   const jobId = String(job.id);
   const result = job.result;
-  const filename = result?.source_name || job.source_name || job.filename || t("video.fallbackName", { id: String(job.upload_id || job.id).slice(0, 8) });
+  const title = jobDisplayTitle(job);
   const progress = Math.round((Number(job.progress) || 0) * 100);
   const summary = result?.summary || {};
   const rawPointCount = Number(summary?.point_count ?? summary?.highlight_count ?? 0);
@@ -432,9 +454,9 @@ function renderJob(job, { admin = false } = {}) {
     : "";
   const archive = admin ? "" : renderDriveArchive(job);
   const review = !admin && isAdmin() && job.status === "completed"
-    ? `<div class="result-actions review-actions"><button class="text-button" type="button" data-annotation-launch data-job-id="${escapeHtml(jobId)}" data-source-name="${escapeHtml(filename)}">${t("annotation.open")}</button><a href="${HC.url(`/static/review/index.html?job=${encodeURIComponent(jobId)}`)}">${t("annotation.assistedReview")}</a></div>`
+    ? `<div class="result-actions review-actions"><button class="text-button" type="button" data-annotation-launch data-job-id="${escapeHtml(jobId)}" data-source-name="${escapeHtml(title)}">${t("annotation.open")}</button><a href="${HC.url(`/static/review/index.html?job=${encodeURIComponent(jobId)}`)}">${t("annotation.assistedReview")}</a></div>`
     : "";
-  const resultPanel = result ? renderResultPanel(result, jobId, filename) : "";
+  const resultPanel = result ? renderResultPanel(result, jobId, title) : "";
   const candidateReview = result && !admin ? renderCandidateReview(result, jobId) : "";
   const workflow = admin ? "" : renderJobWorkflow(job, phase);
   const progressBar =
@@ -442,7 +464,7 @@ function renderJob(job, { admin = false } = {}) {
       ? `<div class="job-progress-meta"><span>${escapeHtml(jobStage(job))}</span><b>${progress}%</b></div><div class="job-progress"><span style="width:${progress}%"></span></div>`
       : "";
   return `<article class="job ${escapeHtml(job.status)}" data-job-id="${escapeHtml(jobId)}" data-workflow-state="${phase.failure ? "failed" : phase.current === "done" ? "ready" : "active"}">
-    <div class="job-title"><strong title="${escapeHtml(filename)}">${escapeHtml(filename)}</strong><span class="status ${statusClass}">${statusText}</span></div>
+    <div class="job-title"><strong title="${escapeHtml(title)}">${escapeHtml(title)}</strong><span class="status ${statusClass}">${statusText}</span></div>
     <div class="job-facts">${workflow}${details ? `<p class="job-detail">${escapeHtml(details)}</p>` : ""}${progressBar}${stats}<div class="job-archive-slot" hidden>${archive}</div></div>
     ${resultPanel}
     ${candidateReview}
@@ -521,48 +543,72 @@ function restoreResultPanelState(container, states) {
 
 function renderJobs(jobs) {
   const existingNodes = new Map(
-    [...elements.jobList.children].map((node) => [node.dataset.jobId, node]),
+    [...elements.jobList.querySelectorAll(".job[data-job-id]")].map((node) => [node.dataset.jobId, node]),
   );
   const liveJobIds = new Set();
   const expandableJobIds = new Set();
 
-  jobs.forEach((job, index) => {
-    const jobId = String(job.id);
-    const signature = JSON.stringify([i18n.language, isAdmin(), job]);
-    liveJobIds.add(jobId);
-    if (job.status === "completed" && job.result) expandableJobIds.add(jobId);
+  const groups = new Map(jobs.map((job) => [job.recording_date || "", []]));
+  for (const job of jobs) groups.get(job.recording_date || "").push(job);
 
-    let node = existingNodes.get(jobId);
-    if (!node || jobRenderSignatures.get(jobId) !== signature) {
-      const replacement = createJobElement(job);
-      const previous = jobRenderSignatures.get(jobId);
-      if (node && previous) {
-        const [language, admin, oldJob] = JSON.parse(previous);
-        if (language === i18n.language && admin === isAdmin() &&
-            JSON.stringify({ ...oldJob, drive_archive: null }) === JSON.stringify({ ...job, drive_archive: null })) {
-          // Polling Drive must not restart a video the owner is already reviewing.
-          node.dataset.workflowState = replacement.dataset.workflowState;
-          for (const selector of [".status", ".job-workflow", ".job-archive-slot"]) {
-            node.querySelector(selector).replaceWith(replacement.querySelector(selector));
+  const existingGroups = new Map(
+    [...elements.jobList.children].map((group) => [group.dataset.recordingDay, group]),
+  );
+  const days = [...groups.keys()].sort().reverse();
+  for (const [groupIndex, day] of days.entries()) {
+    const key = day || "unknown";
+    const group = existingGroups.get(day) || document.createElement("section");
+    let heading = group.firstElementChild;
+    if (!heading) {
+      group.className = "recording-group";
+      group.dataset.recordingDay = day;
+      group.setAttribute("aria-labelledby", `recordings-${key}`);
+      heading = document.createElement("h4");
+      heading.id = `recordings-${key}`;
+      group.append(heading);
+    }
+    const name = recordingGroupLabel(day);
+    if (heading.textContent !== name) heading.textContent = name;
+    const groupAtIndex = elements.jobList.children[groupIndex];
+    if (groupAtIndex !== group) elements.jobList.insertBefore(group, groupAtIndex || null);
+
+    groups.get(day).forEach((job, index) => {
+      const jobId = String(job.id);
+      const signature = JSON.stringify([i18n.language, isAdmin(), job]);
+      liveJobIds.add(jobId);
+      if (job.status === "completed" && job.result) expandableJobIds.add(jobId);
+
+      let node = existingNodes.get(jobId);
+      if (!node || jobRenderSignatures.get(jobId) !== signature) {
+        const replacement = createJobElement(job);
+        const previous = jobRenderSignatures.get(jobId);
+        if (node && previous) {
+          const [language, admin, oldJob] = JSON.parse(previous);
+          if (language === i18n.language && admin === isAdmin() &&
+              JSON.stringify({ ...oldJob, drive_archive: null }) === JSON.stringify({ ...job, drive_archive: null })) {
+            // Polling Drive must not restart a video the owner is already reviewing.
+            node.dataset.workflowState = replacement.dataset.workflowState;
+            for (const selector of [".status", ".job-workflow", ".job-archive-slot"]) {
+              node.querySelector(selector).replaceWith(replacement.querySelector(selector));
+            }
+          } else {
+            node.replaceWith(replacement);
+            node = replacement;
           }
         } else {
-          node.replaceWith(replacement);
           node = replacement;
         }
-      } else {
-        node = replacement;
+        jobRenderSignatures.set(jobId, signature);
       }
-      jobRenderSignatures.set(jobId, signature);
-    }
 
-    const nodeAtIndex = elements.jobList.children[index];
-    if (nodeAtIndex !== node) {
-      elements.jobList.insertBefore(node, nodeAtIndex || null);
-    }
+      const nodeAtIndex = group.children[index + 1];
+      if (nodeAtIndex !== node) group.insertBefore(node, nodeAtIndex || null);
 
-    const resultPanel = node.querySelector(".result-panel[data-result-job-id]");
-    if (resultPanel?.open) hydrateResultPanel(resultPanel);
-  });
+      const resultPanel = node.querySelector(".result-panel[data-result-job-id]");
+      if (resultPanel?.open) hydrateResultPanel(resultPanel);
+    });
+  }
+  for (const [day, group] of existingGroups) if (!groups.has(day)) group.remove();
 
   existingNodes.forEach((node, jobId) => {
     if (!liveJobIds.has(jobId)) node.remove();

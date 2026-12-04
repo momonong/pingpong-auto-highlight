@@ -225,6 +225,13 @@ class Database:
                     updated_at TEXT NOT NULL
                 );
 
+                -- Keep the owner's publication reference after a normal job deletion.
+                CREATE TABLE IF NOT EXISTS local_batch_publications (
+                    source_key TEXT PRIMARY KEY,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    job_id TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS drive_imports (
                     id TEXT PRIMARY KEY,
                     file_id TEXT NOT NULL,
@@ -976,6 +983,23 @@ class Database:
         assert record is not None
         return record
 
+    def remember_completed_publication(self, source_key: str, job_id: str, user_id: str) -> None:
+        """Bind an exact historical match without changing its upload, job or media."""
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            cursor = connection.execute(
+                """
+                INSERT INTO local_batch_publications (source_key, user_id, job_id)
+                SELECT ?, u.user_id, j.id FROM jobs j JOIN uploads u ON u.id=j.upload_id
+                JOIN users owner ON owner.id=u.user_id
+                WHERE j.id=? AND u.user_id=? AND owner.active=1 AND j.status='completed'
+                  AND u.status='completed' AND u.job_id=j.id
+                """,
+                (source_key, job_id, user_id),
+            )
+            if cursor.rowcount != 1:
+                raise StateConflict("The historical job changed before publication")
+
     def register_completed_upload(
         self,
         upload_id: str,
@@ -986,11 +1010,23 @@ class Database:
         *,
         drive_import_id: str | None = None,
         user_id: str | None = None,
+        prepared_job: tuple[str, dict[str, Any]] | None = None,
     ) -> tuple[UploadRecord, JobRecord]:
         timestamp = _now()
-        job_id = uuid.uuid4().hex
+        if prepared_job is None:
+            job_id, status, result_json = uuid.uuid4().hex, "queued", None
+        else:
+            if not user_id or drive_import_id is not None:
+                raise ValueError("A prepared analysis needs an explicit owner and local source")
+            job_id, result = prepared_job
+            status = "completed"
+            result_json = json.dumps(result, ensure_ascii=False, allow_nan=False)
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
+            if prepared_job is not None and not connection.execute(
+                "SELECT 1 FROM users WHERE id = ? AND active = 1", (user_id,)
+            ).fetchone():
+                raise StateConflict("The selected workspace owner is no longer active")
             if drive_import_id is not None:
                 import_row = connection.execute(
                     "SELECT user_id FROM drive_imports WHERE id = ?",
@@ -1008,7 +1044,7 @@ class Database:
                 INSERT INTO uploads
                     (id, filename, size, offset, content_type, status, path, job_id,
                      user_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     upload_id,
@@ -1016,6 +1052,7 @@ class Database:
                     size,
                     size,
                     content_type,
+                    status,
                     str(path),
                     job_id,
                     user_id,
@@ -1026,11 +1063,20 @@ class Database:
             connection.execute(
                 """
                 INSERT INTO jobs
-                    (id, upload_id, status, progress, stage, created_at, updated_at)
-                VALUES (?, ?, 'queued', 0, 'queued', ?, ?)
+                    (id, upload_id, status, progress, stage, result_json, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (job_id, upload_id, timestamp, timestamp),
+                (
+                    job_id, upload_id, status, int(prepared_job is not None),
+                    status, result_json, timestamp, timestamp,
+                ),
             )
+            if prepared_job is not None:
+                connection.execute(
+                    "INSERT INTO local_batch_publications (source_key, user_id, job_id) "
+                    "VALUES (?, ?, ?)",
+                    (job_id, user_id, job_id),
+                )
             if drive_import_id is not None:
                 cursor = connection.execute(
                     """

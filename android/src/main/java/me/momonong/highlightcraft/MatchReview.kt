@@ -30,9 +30,11 @@ internal fun HighlightReview(
             IconButton(onClick = back, modifier = Modifier.semantics { contentDescription = "返回比賽精華" }) {
                 Glyph(Mark.Back)
             }
-            Text(film.title, Modifier.weight(1f).semantics { heading() },
-                style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Column(Modifier.weight(1f).padding(vertical = 4.dp)) {
+                Text(film.title, Modifier.semantics { heading() },
+                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Subtext(recordingDateLabel(film.recordingDate))
+            }
             IconButton(onClick = openLayout, modifier = Modifier.semantics { contentDescription = "版面設定" }) {
                 Glyph(Mark.Settings)
             }
@@ -137,7 +139,7 @@ internal fun ReviewPlayer(
         }
         if (active) {
             Box(Modifier.weight(1f, fill = false).fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
-                PlaybackSurface(film, video, act.preview, act.releasePlayback, widthFraction,
+                PlaybackSurface(film, video, act.preview, widthFraction,
                     rallyWindow.takeIf { originalRally })
             }
             if (rallyWindow != null) {

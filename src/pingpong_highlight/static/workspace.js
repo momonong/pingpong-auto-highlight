@@ -69,7 +69,8 @@ function applyLibraryFilter() {
   let total = 0;
   for (const list of lists) {
     let groupVisible = false;
-    for (const card of list.children) {
+    const cards = list === elements.jobList ? list.querySelectorAll(".recording-group > .job") : list.children;
+    for (const card of cards) {
       total += 1;
       const workflow = card.dataset.workflowState;
       const failed = workflow === "failed" || card.classList.contains("failed");
@@ -82,6 +83,9 @@ function applyLibraryFilter() {
         visible += 1;
         groupVisible = true;
       }
+    }
+    for (const group of list.querySelectorAll(".recording-group")) {
+      group.hidden = !group.querySelector(".job:not([hidden])");
     }
     list.closest(".library-group").hidden = !groupVisible;
   }

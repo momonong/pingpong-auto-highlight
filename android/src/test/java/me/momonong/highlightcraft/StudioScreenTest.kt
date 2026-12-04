@@ -170,7 +170,8 @@ class StudioScreenTest {
         assertTrue(frame.width > onRoot().fetchSemanticsNode().boundsInRoot.width / 2)
         assertEquals(16f / 9f, frame.width / frame.height, 0.02f)
         assertTrue(frame.right < detail.left)
-        onNodeWithText("原片 0:12–0:24").assertIsDisplayed()
+        onNodeWithText("原片剪輯 0:12.000–0:24.000").assertIsDisplayed()
+        onNodeWithText("回合 0:13.500–0:22.000").assertIsDisplayed()
         onNodeWithText("精彩度 0.873").assertIsDisplayed()
         onNodeWithContentDescription("前置緩衝 1.5 秒，後置緩衝 2 秒").assertIsDisplayed()
         capture("match-review-unfolded-dark")
@@ -200,7 +201,8 @@ class StudioScreenTest {
         padded.performClick().assertIsSelected()
         assertEquals(1, requests)
         val footer = onNodeWithText("勾選想放進精華的好球").fetchSemanticsNode().boundsInRoot
-        val padding = onNodeWithText("後 +2 秒").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val padding = onNodeWithText("實際保留 · 前 1.5 秒 · 後 2 秒")
+            .assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue(padding.bottom < footer.top)
         onNodeWithText("精彩度 0.873").assertIsDisplayed()
         onNodeWithContentDescription("播放第 1 球").assertIsDisplayed().assertHasClickAction()

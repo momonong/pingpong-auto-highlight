@@ -113,6 +113,7 @@ const net = require('node:net');
     await card.locator('.quick-download').click();
     const download = await downloadEvent;
     assert.equal(await download.failure(), null);
+    assert.equal(download.suggestedFilename(), 'sample_整場精華.mp4');
     await card.locator('.result-panel > summary').click();
     await page.waitForFunction(() => document.querySelector('#jobList video').readyState >= 2);
     await card.locator('.result-panel video').evaluate(video => video.play());
@@ -123,9 +124,13 @@ const net = require('node:net');
     await card.locator('.candidate-review > summary').click();
     assert.equal(await card.locator('.candidate-list li').count(), 2);
     const selectedCandidate = card.locator('.candidate-list button[aria-pressed="true"]');
+    assert.match(await selectedCandidate.innerText(), /第 1 球/);
     assert.match(await selectedCandidate.innerText(), /0:00\.000–0:01\.589/);
     assert.match(await selectedCandidate.innerText(), /0:00\.343–0:01\.123/);
     assert.match(await selectedCandidate.innerText(), /前 0\.343 秒 · 後 0\.466 秒/);
+    const pointDownloadEvent = page.waitForEvent('download');
+    await card.locator('.candidate-download').click();
+    assert.equal((await pointDownloadEvent).suggestedFilename(), 'sample_第 1 球.mp4');
     await card.locator('.candidate-play').click();
     await page.waitForFunction(() => document.querySelector('.candidate-review video').currentTime > 0.2);
     assert.match(await card.locator('.candidate-review video').getAttribute('src'), /point_001_rank_01\.mp4$/);
@@ -137,7 +142,7 @@ const net = require('node:net');
     await card.locator('.candidate-review > summary').click();
 
     // Multiple picks are staged before consent and use separate TUS sessions.
-    const batch = ['比賽上半場.mp4', '比賽下半場.mp4'].map(name => ({
+    const batch = ['PXL_20261128_074945585.mp4', 'PXL_20261202_091100000.mp4'].map(name => ({
       name, mimeType: 'video/mp4', buffer: fs.readFileSync(media),
     }));
     await page.locator('#videoInput').setInputFiles(batch);
@@ -148,6 +153,19 @@ const net = require('node:net');
     await page.waitForFunction(() => document.querySelectorAll('#jobList .job.completed').length === 3, null, {timeout: 20_000});
     const batchJobs = (await (await context.request.get(`${url}/api/jobs?scope=mine`)).json()).jobs;
     assert.equal(new Set(batchJobs.map(job => job.upload_id)).size, 3);
+
+    const recordingGroups = page.locator('#jobList .recording-group');
+    assert.deepEqual(await recordingGroups.evaluateAll(groups => groups.map(group => group.dataset.recordingDay)),
+      ['2026-12-02', '2026-11-28', '']);
+    assert.match(await recordingGroups.first().locator('h4').innerText(), /2026年12月2日/);
+    assert.equal(await recordingGroups.last().locator('h4').innerText(), '錄影日期未知');
+    assert.deepEqual(await page.locator('#jobList .job-title strong').allTextContents(),
+      ['比賽錄影 09:11:00', '比賽錄影 07:49:45', 'sample']);
+    for (const group of await recordingGroups.all()) {
+      assert.equal(await group.locator('.result-panel').count(), 1);
+      assert.equal(await group.locator('.candidate-review').count(), 1);
+    }
+    await page.screenshot({path: path.join(dir, 'recording-groups-desktop.png'), fullPage: true});
 
     // Desktop archival UX consumes the new backend contract using controlled archive statuses.
     let archiveStatus = 'failed';
@@ -310,7 +328,7 @@ const net = require('node:net');
     await page.setViewportSize({width: 320, height: 740});
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     assert.deepEqual(errors, []);
-    console.log(JSON.stringify({result: 'PASS', artifacts: dir, checks: ['desktop/mobile', 'prefixed Android feed', 'batch intake', 'candidate windows and preview', 'full workflow and Drive archive fixture', 'resume after reload', 'playback/download', 'Drive fixture', 'admin/annotations', 'offline/503/malformed health', 'stale progress/recovery', 'language', 'account isolation']}));
+    console.log(JSON.stringify({result: 'PASS', artifacts: dir, checks: ['desktop/mobile', 'prefixed Android feed', 'batch intake', 'candidate windows and preview', 'capture date groups and friendly source names', 'full workflow and Drive archive fixture', 'resume after reload', 'playback/download', 'Drive fixture', 'admin/annotations', 'offline/503/malformed health', 'stale progress/recovery', 'language', 'account isolation']}));
     await context.close();
     await mobileContext.close();
   } finally {
