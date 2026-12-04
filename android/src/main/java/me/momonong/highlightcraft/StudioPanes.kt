@@ -180,7 +180,12 @@ import kotlinx.coroutines.delay
         dismissButton={TextButton(onClick={ remove=false }) { Text("取消") }})
 }
 
-@Composable internal fun SettingsPane(state: StudioState, act: StudioActions, openUpdate: () -> Unit, officialUpdateLogin: Boolean = false) {
+@Composable internal fun SettingsPane(
+    state: StudioState,
+    act: StudioActions,
+    openUpdate: () -> Unit,
+    officialUpdateLogin: Boolean = false,
+) {
     var address by rememberSaveable(state.address, officialUpdateLogin) {
         mutableStateOf(if (officialUpdateLogin) CraftApi.DEFAULT_BASE else state.address)
     }
@@ -191,52 +196,120 @@ import kotlinx.coroutines.delay
     var password by remember(useWorkspace) { mutableStateOf("") }
     var signingOut by rememberSaveable { mutableStateOf(false) }
     val session = state.session
-    Box(Modifier.fillMaxSize(), contentAlignment=Alignment.TopCenter) {
-        Column(Modifier.widthIn(max=620.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=22.dp,vertical=14.dp),
-            verticalArrangement=Arrangement.spacedBy(14.dp)) {
-            Text("設定",Modifier.semantics { heading() },style=MaterialTheme.typography.headlineMedium,fontWeight=FontWeight.SemiBold)
-            SectionTitle(if (session?.cloud != null || session == null && !useWorkspace) "pCloud 帳號" else "工作區帳號")
-            if (session == null) {
-                Subtext(if (useWorkspace) "使用和 HighlightCraft 桌面版相同的帳號與密碼。" else "選擇 pCloud 上傳時，原片會存到 $CLOUD_FOLDER_LABEL。")
-                if (state.cloudChallenge != null && !useWorkspace) {
-                    CloudVerification(state.cloudChallenge, state.connecting, act)
-                } else {
-                    if (useWorkspace) OutlinedTextField(value=address,onValueChange={address=it},label={Text("工作區網址")},
-                        modifier=Modifier.fillMaxWidth(),singleLine=true,keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Uri),
-                        enabled=!state.connecting,readOnly=officialUpdateLogin)
-                    OutlinedTextField(value=username,onValueChange={username=it},label={Text(if (useWorkspace) "帳號" else "電子郵件")},
-                        modifier=Modifier.fillMaxWidth().semantics { contentType=ContentType.Username }, singleLine=true,enabled=!state.connecting,
-                        keyboardOptions=KeyboardOptions(keyboardType=if (useWorkspace) KeyboardType.Text else KeyboardType.Email))
-                    OutlinedTextField(value=password,onValueChange={password=it},label={Text("密碼")},
-                        modifier=Modifier.fillMaxWidth().semantics { contentType=ContentType.Password },singleLine=true,enabled=!state.connecting,
-                        keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Password),visualTransformation=PasswordVisualTransformation())
-                    Button(onClick={
-                        val value=password
-                        password=""
-                        if (useWorkspace) act.connect(address,username,value) else act.connectCloud(username,value.toCharArray())
-                    },
-                        enabled=state.initialized && !state.connecting && (!useWorkspace || address.isNotBlank()) && username.isNotBlank() && password.isNotEmpty(),
-                        modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) { Text(if (state.connecting) "正在登入…" else if (useWorkspace) "登入工作區" else "登入 pCloud") }
-                    if (!officialUpdateLogin) TextButton(onClick={ useWorkspace = !useWorkspace }, enabled=!state.connecting) {
-                        Text(if (useWorkspace) "改用 pCloud" else "改用剪輯工作區")
+    val colors = MaterialTheme.colorScheme
+    val fieldShape = RoundedCornerShape(10.dp)
+    val accountTitle = if (session?.cloud != null || session == null && !useWorkspace) "pCloud 帳號" else "工作區帳號"
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier.widthIn(max = 592.dp).fillMaxSize().verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Text("設定", Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold)
+            if (!officialUpdateLogin) SettingsUpdateRow(openUpdate)
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionTitle(accountTitle)
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = colors.surfaceContainerLowest,
+                    contentColor = colors.onSurface,
+                    shape = RoundedCornerShape(16.dp),
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (session == null) {
+                            Subtext(if (useWorkspace) "使用桌面版帳號登入。" else "原片會存到 $CLOUD_FOLDER_LABEL。")
+                            if (state.cloudChallenge != null && !useWorkspace) {
+                                CloudVerification(state.cloudChallenge, state.connecting, act)
+                            } else {
+                                if (useWorkspace) OutlinedTextField(
+                                    value = address, onValueChange = { address = it }, label = { Text("工作區網址") },
+                                    modifier = Modifier.fillMaxWidth(), singleLine = true, shape = fieldShape,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                                    enabled = !state.connecting, readOnly = officialUpdateLogin,
+                                )
+                                OutlinedTextField(
+                                    value = username, onValueChange = { username = it },
+                                    label = { Text(if (useWorkspace) "帳號" else "電子郵件") },
+                                    modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Username },
+                                    singleLine = true, enabled = !state.connecting, shape = fieldShape,
+                                    keyboardOptions = KeyboardOptions(keyboardType = if (useWorkspace) KeyboardType.Text else KeyboardType.Email),
+                                )
+                                OutlinedTextField(
+                                    value = password, onValueChange = { password = it }, label = { Text("密碼") },
+                                    modifier = Modifier.fillMaxWidth().semantics { contentType = ContentType.Password },
+                                    singleLine = true, enabled = !state.connecting, shape = fieldShape,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                                    visualTransformation = PasswordVisualTransformation(),
+                                )
+                                Button(
+                                    onClick = {
+                                        val value = password
+                                        password = ""
+                                        if (useWorkspace) act.connect(address, username, value)
+                                        else act.connectCloud(username, value.toCharArray())
+                                    },
+                                    enabled = state.initialized && !state.connecting && (!useWorkspace || address.isNotBlank()) &&
+                                        username.isNotBlank() && password.isNotEmpty(),
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                                ) { Text(if (state.connecting) "正在登入…" else if (useWorkspace) "登入工作區" else "登入 pCloud") }
+                                if (!officialUpdateLogin) TextButton(
+                                    onClick = { useWorkspace = !useWorkspace }, enabled = !state.connecting,
+                                    modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp),
+                                ) { Text(if (useWorkspace) "改用 pCloud" else "改用剪輯工作區") }
+                            }
+                            state.error?.let { Text(it, color = colors.error) }
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("已登入", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                                Text(session.displayName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                                Subtext(if (session.cloud != null) CLOUD_FOLDER_LABEL else session.base)
+                            }
+                            HorizontalDivider(color = colors.outlineVariant)
+                            TextButton(
+                                onClick = { signingOut = true },
+                                enabled = !state.connecting && state.receiving == null && state.pendingSubmit == null &&
+                                    !state.importing && state.retryingArchive == null,
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                colors = ButtonDefaults.textButtonColors(contentColor = colors.error),
+                            ) { Text("登出") }
+                        }
                     }
                 }
-                state.error?.let { Text(it,color=MaterialTheme.colorScheme.error) }
-            } else {
-                Text(session.displayName, style=MaterialTheme.typography.titleLarge)
-                Subtext(if (session.cloud != null) CLOUD_FOLDER_LABEL else session.base)
-                TextButton(onClick={signingOut=true},enabled=!state.connecting && state.receiving==null &&
-                    state.pendingSubmit==null && !state.importing && state.retryingArchive == null) { Text("登出") }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            UpdateTrigger(compact = false, open = openUpdate)
-            Spacer(Modifier.height(12.dp))
+            if (officialUpdateLogin) SettingsUpdateRow(openUpdate)
         }
     }
     if (signingOut) AlertDialog(onDismissRequest={signingOut=false}, title={ Text("登出這個帳號？") },
         text={Text("傳送中的影片會暫停，下次用同一個帳號登入即可繼續。")},
         confirmButton={ TextButton(onClick={signingOut=false;act.disconnect()}){Text("登出")} },
         dismissButton={ TextButton(onClick={signingOut=false}){Text("取消")} })
+}
+
+@Composable private fun SettingsUpdateRow(open: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = open,
+        modifier = Modifier.fillMaxWidth().semantics { role = Role.Button },
+        shape = RoundedCornerShape(16.dp),
+        color = colors.secondaryContainer,
+        contentColor = colors.onSecondaryContainer,
+    ) {
+        Row(
+            Modifier.heightIn(min = 72.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Glyph(Mark.Refresh, size = 20.dp)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text("應用程式更新", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text("版本 ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}",
+                    style = MaterialTheme.typography.bodySmall)
+            }
+            Glyph(Mark.Chevron, size = 16.dp)
+        }
+    }
 }
 
 @Composable private fun CloudVerification(challenge: PCloudChallenge, busy: Boolean, act: StudioActions) {
@@ -371,18 +444,27 @@ private fun VideoFile(file: File, window: ClipPlaybackWindow?, fail: (String) ->
     var clipEnd by remember { mutableStateOf<Int?>(null) }
     var position by rememberSaveable { mutableIntStateOf(window?.startMs ?: 0) }
     var resumePlaying by rememberSaveable { mutableStateOf(true) }
+    var readyToPlay by remember { mutableStateOf(false) }
     var appliedWindow by remember { mutableStateOf(window) }
     val onFailure by rememberUpdatedState(fail)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val resumed = { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) }
+    fun startIfReady() {
+        if (readyToPlay && resumePlaying && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            player?.start()
+        }
+    }
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) player?.let {
-                position = it.currentPosition.coerceAtLeast(0)
-                resumePlaying = it.isPlaying
-                if (it.isPlaying) it.pause()
+                val playing = it.isPlaying
+                // Before preparation or a seek completes, isPlaying does not represent the user's intent.
+                if (readyToPlay && it.duration >= 0) {
+                    position = it.currentPosition.coerceAtLeast(0)
+                    resumePlaying = playing
+                }
+                if (playing) it.pause()
             }
-            if (event == Lifecycle.Event.ON_RESUME && resumePlaying) player?.start()
+            if (event == Lifecycle.Event.ON_RESUME) startIfReady()
         }
         lifecycle.addObserver(observer)
         onDispose {
@@ -404,6 +486,7 @@ private fun VideoFile(file: File, window: ClipPlaybackWindow?, fail: (String) ->
         val view = player ?: return@LaunchedEffect
         val media = prepared ?: return@LaunchedEffect
         val controls = controller ?: return@LaunchedEffect
+        readyToPlay = false
         val switchMode = window != appliedWindow
         appliedWindow = window
         val start = window?.startMs ?: 0
@@ -429,12 +512,14 @@ private fun VideoFile(file: File, window: ClipPlaybackWindow?, fail: (String) ->
         position = target
         media.setOnSeekCompleteListener(null)
         if (view.currentPosition == target) {
-            if (resumePlaying && resumed()) view.start()
+            readyToPlay = true
+            startIfReady()
         } else {
             if (view.isPlaying) view.pause()
             media.setOnSeekCompleteListener {
                 media.setOnSeekCompleteListener(null)
-                if (resumePlaying && resumed()) view.start()
+                readyToPlay = true
+                startIfReady()
             }
             seek(target)
         }
@@ -444,7 +529,10 @@ private fun VideoFile(file: File, window: ClipPlaybackWindow?, fail: (String) ->
         val controls = MediaController(context)
         view.setMediaController(controls)
         controls.setAnchorView(view)
-        view.setOnPreparedListener { prepared = it }
+        view.setOnPreparedListener {
+            readyToPlay = false
+            prepared = it
+        }
         view.setOnErrorListener { _, _, _ ->
             onFailure("此裝置無法解碼這支影片。可從工作區下載成品。")
             true

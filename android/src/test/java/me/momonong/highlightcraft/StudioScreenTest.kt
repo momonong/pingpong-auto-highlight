@@ -6,6 +6,10 @@ import android.os.Bundle
 import androidx.lifecycle.SavedStateHandle
 import android.content.ComponentName
 import android.graphics.Bitmap
+import android.media.MediaPlayer
+import android.view.View
+import android.view.ViewGroup
+import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -19,6 +23,10 @@ import androidx.compose.ui.test.v2.runAndroidComposeUiTest
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -33,6 +41,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowVideoView
+import kotlinx.coroutines.CompletableDeferred
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[28], application=Application::class, qualifiers="zh-rTW-w375dp-h812dp-mdpi")
@@ -56,6 +67,57 @@ class StudioScreenTest {
         onNodeWithText("還沒有可播放的精華").assertIsDisplayed()
         onNodeWithText("回到影片庫").performClick()
         onNodeWithText("選取手機影片").assertIsDisplayed()
+    }
+
+    @Test fun onePlayTapStartsAColdClipEvenIfTheActivityPausesBeforeDecodingIsReady() = ui {
+        val owner = runOnUiThread {
+            object : LifecycleOwner {
+                override val lifecycle = LifecycleRegistry(this)
+            }.also { it.lifecycle.currentState = Lifecycle.State.RESUMED }
+        }
+        val download = CompletableDeferred<PlaybackMedia>()
+        val point = HighlightVideo("point_001_rank_01.mp4", HighlightKind.Point, 1)
+        val match = reviewed.copy(highlights = listOf(point))
+        setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+                CraftTheme { StudioApp(state.copy(films = listOf(match)), null, StudioActions(
+                    preview = { _, _, progress -> progress(10, 20); download.await() },
+                )) }
+            }
+        }
+        onNodeWithText("比賽精華").performClick()
+        onNodeWithText(match.title).performClick()
+        onNodeWithContentDescription("播放第 1 球").performClick()
+        onNodeWithText("正在下載剪輯", substring = true).assertIsDisplayed()
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        runOnIdle { download.complete(PlaybackMedia(File(app.cacheDir, point.filename))) }
+
+        fun findVideo(view: View): VideoView? = when (view) {
+            is VideoView -> view
+            is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { findVideo(view.getChildAt(it)) }
+            else -> null
+        }
+        val video = runOnIdle { requireNotNull(findVideo(requireNotNull(activity).window.decorView)) }
+        runOnIdle {
+            // A replaced Android video surface clears the native player's start target.
+            video.stopPlayback()
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            assertFalse(video.isPlaying)
+            Shadow.extract<ShadowVideoView>(video).onPreparedListener.onPrepared(MediaPlayer())
+        }
+        runOnIdle {
+            assertTrue("The original play request should still start the video", video.isPlaying)
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            assertFalse(video.isPlaying)
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            assertTrue(video.isPlaying)
+
+            video.pause()
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            assertFalse("A manual pause should stay paused", video.isPlaying)
+        }
     }
 
     @Test @Config(qualifiers="zh-rTW-w840dp-h784dp-mdpi")
@@ -298,17 +360,39 @@ class StudioScreenTest {
     }
 
     @Test fun opensUpdateAndKeepsAuthenticationUsableWithLargeTextInDarkMode() = ui {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val updater = UpdateViewModel(app) { null }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f,1.6f)) {
-                CraftTheme(darkTheme=true) { StudioApp(StudioState(initialized=true),null,StudioActions()) }
+                CraftTheme(darkTheme=true) { StudioApp(StudioState(initialized=true),null,StudioActions(),updater) }
             }
         }
         onNodeWithText("設定", substring=false).performClick()
+        val update = onNodeWithText("應用程式更新")
+        update.assertIsDisplayed().assertHasClickAction()
+        val updateBounds = update.getUnclippedBoundsInRoot()
+        assertTrue(updateBounds.bottom - updateBounds.top >= 48.dp)
+        onNodeWithText("版本 ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}").assertIsDisplayed()
         onNodeWithText("工作區網址").assertIsDisplayed()
         onNodeWithText(CraftApi.DEFAULT_BASE).assertIsDisplayed()
-        onNodeWithText("登入工作區").performScrollTo().assertIsNotEnabled()
-        onNodeWithText("應用程式更新").performScrollTo().assertIsDisplayed()
         capture("folded-settings-dark-large")
+        onNodeWithText("登入工作區").performScrollTo().assertIsNotEnabled()
+        update.performScrollTo().performClick()
+        waitUntil(timeoutMillis = 5000) { onAllNodesWithText("官方更新尚未提供。").fetchSemanticsNodes().isNotEmpty() }
+    }
+
+    @Test @Config(qualifiers = "zh-rTW-w840dp-h420dp-land-mdpi")
+    fun theLandscapeSettingsKeepVersionAndSignedInWorkspaceVisible() = ui {
+        setContent { CraftTheme(darkTheme = false) { StudioApp(state, null, StudioActions()) } }
+        onNodeWithText("設定", substring = false).performClick()
+        onNodeWithText("應用程式更新").assertIsDisplayed()
+        onNodeWithText("已登入").assertIsDisplayed()
+        onNodeWithText(session.displayName).assertIsDisplayed()
+        capture("settings-landscape-signed-in")
+        onNodeWithText("登出").performScrollTo().performClick()
+        onNodeWithText("登出這個帳號？").assertIsDisplayed()
+        onNodeWithText("取消").performClick()
+        onNodeWithText("已登入").assertIsDisplayed()
     }
 
     @Test fun driveBatchSendsOnlyTheCheckedOriginals() = ui {
