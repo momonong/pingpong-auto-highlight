@@ -1,6 +1,6 @@
 # 剪輯工作區的部署
 
-正式入口使用 `https://momonong.me/pingpong/`。HP 的 Caddy 提供登入頁與 API 的反向代理，並直接供應簽署的 Android 更新檔。剪輯電腦執行 FastAPI、FFmpeg 和私人 Drive 歸檔。
+網頁入口使用 `https://highlightcraft.momonong.me/`，Android 的 API 與私人更新保留 `https://momonong.me/pingpong/`。兩個主機名稱都須列入 Studio 的 `PINGPONG_ALLOWED_HOSTS`，讓下載授權能核對各自的登入。HP 的 Caddy 提供登入頁與 API 的反向代理，並直接供應簽署的 Android 更新檔。剪輯電腦執行 FastAPI、FFmpeg 和私人 Drive 歸檔。
 
 在剪輯電腦將已審查的版本放入 `~/.local/share/highlightcraft-studio/releases/` 下的獨立目錄。依下節備妥權重並執行 `uv sync --locked --no-dev`，驗證後讓相對符號連結 `current` 指向該目錄。帳號、上傳、剪輯和收據保存在同層的 `workspace/`。首次啟動會建立帳號 `momonong`。初始密碼位於本機私人檔案 `workspace/.admin-password`，登入後可在「帳號安全」更換。
 

@@ -1,4 +1,6 @@
+import secrets
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -7,22 +9,69 @@ from pingpong_highlight.config import Settings
 from pingpong_highlight.web import create_app
 
 
+@pytest.mark.parametrize("host", ["momonong.me", "highlightcraft.momonong.me"])
+def test_workstation_apk_authorization_accepts_only_configured_origins(tmp_path, host):
+    unit = Path(__file__).resolve().parents[1] / "deploy/workstation/highlightcraft-studio.service"
+    prefix = "Environment=PINGPONG_ALLOWED_HOSTS="
+    (hosts,) = [
+        line[len(prefix) :] for line in unit.read_text().splitlines() if line.startswith(prefix)
+    ]
+    settings = Settings(
+        data_dir=tmp_path,
+        upload_token=secrets.token_urlsafe(),
+        root_path="/pingpong",
+        session_cookie_secure=True,
+        bootstrap_admin_password=secrets.token_urlsafe(),
+        allowed_hosts=tuple(hosts.split(",")),
+    )
+    route = "/pingpong/api/updates/authorize"
+    with TestClient(create_app(settings), base_url=f"https://{host}") as client:
+        assert client.get(route, headers={"Host": "other.momonong.me"}).status_code == 400
+        assert client.get(route).status_code == 401
+        reply = client.post(
+            "/pingpong/api/auth/login",
+            json={"username": "admin", "password": settings.bootstrap_admin_password},
+        )
+        assert reply.status_code == 200
+        assert client.get(route).status_code == 204
+        assert client.post("/pingpong/api/auth/logout").status_code == 204
+        assert client.get(route).status_code == 401
+
+
 def test_apk_authorization_only_trusts_live_workspace_sessions(tmp_path):
-    settings = Settings(data_dir=tmp_path, upload_token="test-token",
-                        legacy_token_auth_enabled=True, bootstrap_admin_password="test-password-123")
+    settings = Settings(
+        data_dir=tmp_path,
+        upload_token=secrets.token_urlsafe(),
+        legacy_token_auth_enabled=True,
+        bootstrap_admin_password=secrets.token_urlsafe(),
+    )
     with TestClient(create_app(settings)) as client:
         route = "/api/updates/authorize"
         assert client.get(route).status_code == 401
-        assert client.get(route, headers={"X-Upload-Token": "test-token"}).status_code == 401
-        assert client.post("/api/auth/login", json={
-            "username": "admin", "password": "test-password-123",
-        }).status_code == 200
+        assert (
+            client.get(route, headers={"X-Upload-Token": settings.upload_token}).status_code == 401
+        )
+        assert (
+            client.post(
+                "/api/auth/login",
+                json={
+                    "username": "admin",
+                    "password": settings.bootstrap_admin_password,
+                },
+            ).status_code
+            == 200
+        )
         cookie = client.cookies.get(settings.session_cookie_name)
         reply = client.get(route)
         assert reply.status_code == 204
         assert reply.headers["cache-control"] == "private, no-store"
         assert client.post("/api/auth/logout").status_code == 204
-        assert client.get(route, headers={"Cookie": f"{settings.session_cookie_name}={cookie}"}).status_code == 401
+        assert (
+            client.get(
+                route, headers={"Cookie": f"{settings.session_cookie_name}={cookie}"}
+            ).status_code
+            == 401
+        )
 
 
 @pytest.mark.parametrize('prefix', ['', '/pingpong-highlight'])
