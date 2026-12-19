@@ -58,7 +58,7 @@ private val dark = darkColorScheme(
     MaterialTheme(colorScheme = if (darkTheme) dark else light, content = content)
 }
 
-internal enum class Mark { Folder, Settings, Back, Cloud, Chevron, Movie, Play, Refresh }
+internal enum class Mark { Folder, Settings, Back, Cloud, Chevron, Movie, Play, Refresh, Fingerprint }
 
 @Composable internal fun Glyph(mark: Mark, modifier: Modifier = Modifier, size: Dp = 22.dp, ink: Color = LocalContentColor.current) {
     Canvas(modifier.size(size)) {
@@ -73,6 +73,16 @@ internal enum class Mark { Folder, Settings, Back, Cloud, Chevron, Movie, Play, 
         }
         when (mark) {
             Mark.Movie -> { outline(poly(3,6,21,6,21,19,3,19,3,6)); line(3,10,21,10); line(7,6,5,10); line(13,6,11,10) }
+            Mark.Fingerprint -> {
+                outline(Path().apply {
+                    moveTo(4*u, 10*u); cubicTo(5*u, 0f, 19*u, 0f, 20*u, 10*u)
+                    moveTo(3.5f*u, 15*u); lineTo(3.8f*u, 13*u)
+                    moveTo(20*u, 13*u); lineTo(19.5f*u, 16*u)
+                    moveTo(6*u, 19*u); cubicTo(8*u, 16*u, 6*u, 9*u, 10*u, 7.5f*u)
+                    cubicTo(17*u, 5*u, 18*u, 13*u, 15*u, 20*u)
+                    moveTo(12*u, 11*u); cubicTo(12*u, 14*u, 12*u, 18*u, 10*u, 21*u)
+                })
+            }
             Mark.Folder -> { outline(poly(3,6,9,6,11,8,21,8,21,19,3,19,3,6)) }
             Mark.Chevron -> outline(poly(9,5,16,12,9,19))
             Mark.Back -> { outline(poly(11,5,4,12,11,19)); line(5,12,21,12) }

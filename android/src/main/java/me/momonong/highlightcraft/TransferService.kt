@@ -212,7 +212,7 @@ class TransferService : Service() {
         private const val CHANNEL = "highlightcraft-transfer"
 
         fun start(context: Context, id: String) {
-            val session = SessionStore(context).load() ?: throw IOException("請先登入工作區。")
+            val session = SessionStore(context).load() ?: throw IOException("請先登入。")
             val run = TransferStore(context).reserveRun(session, id) ?: return
             try {
                 val intent = Intent(context, TransferService::class.java).putExtra(EXTRA_ID, id)

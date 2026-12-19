@@ -281,6 +281,7 @@ function sessionIsCurrent(generation, userId = currentUser?.id) {
 }
 
 function resetUserState(nextUser = null) {
+  document.querySelector("#phoneDialog")?.close();
   resetWorkspace();
   authGeneration += 1;
   requestController.abort();

@@ -4,12 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pingpong-auto-highlight"
-version = "1.8.3"
+version = "1.9.0"
 description = "Local-first, resumable table-tennis point-reel editing"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "av>=16,<18",
+    "cryptography>=46.0.7,<51",
     "fastapi>=0.125,<1",
     "gdown>=6.1,<7",
     "numpy>=2.3,<3",

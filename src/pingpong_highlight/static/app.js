@@ -352,6 +352,64 @@ window.addEventListener("beforeunload", (event) => {
   event.returnValue = "";
 });
 
+const phoneLink = /^#link-phone=([a-f0-9]{32})$/;
+if (phoneLink.test(window.location.hash)) {
+  setText(document.querySelector("#loginTitle"), "phone.linkTitle");
+  setText(document.querySelector(".login-intro p"), "phone.linkIntro");
+  document.querySelector(".login-intro .mobile-release").hidden = true;
+}
+
+function offerPhoneLink(user, generation) {
+  const match = phoneLink.exec(window.location.hash);
+  if (!match) return;
+  history.replaceState(null, "", window.location.pathname + window.location.search);
+  setText(document.querySelector("#loginTitle"), "desktop.signInTitle");
+  setText(document.querySelector(".login-intro p"), "desktop.signInLead");
+  document.querySelector(".login-intro .mobile-release").hidden = false;
+  const dialog = document.querySelector("#phoneDialog");
+  const allow = document.querySelector("#approvePhone");
+  const notice = document.querySelector("#phoneNotice");
+  setText(document.querySelector("#phoneOwner"), "phone.account", { username: user.username });
+  document.querySelector("#phoneMatch").textContent = match[1].slice(-6).toUpperCase();
+  setText(notice, "phone.notice");
+  setText(dialog.querySelector("button[type=submit]"), "common.cancel");
+  allow.disabled = false;
+  allow.hidden = false;
+  allow.onclick = async () => {
+    if (!sessionIsCurrent(generation, user.id)) return dialog.close();
+    allow.disabled = true;
+    try {
+      await apiFetch("/api/auth/phone/approve", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-HighlightCraft-Phone": "approve" },
+        body: JSON.stringify({ approval: match[1], user_id: user.id }),
+      });
+      setText(notice, "phone.done");
+    } catch {
+      setText(notice, "phone.error");
+    }
+    allow.hidden = true;
+    setText(dialog.querySelector("button[type=submit]"), "common.close");
+  };
+  dialog.showModal();
+}
+
+window.addEventListener("hashchange", () => {
+  if (currentUser) offerPhoneLink(currentUser, authGeneration);
+});
+
+document.querySelector("#forgetPhones").addEventListener("click", async () => {
+  if (!window.confirm(t("phone.confirm"))) return;
+  try {
+    await apiFetch("/api/auth/phone/revoke", {
+      method: "POST", headers: { "X-HighlightCraft-Phone": "revoke" },
+    });
+    window.alert(t("phone.revoked"));
+  } catch {
+    window.alert(t("phone.retry"));
+  }
+});
+
 async function initializeApplication(user) {
   if (!user?.id || !user?.username) {
     showLogin("error.loginPayload");
@@ -383,6 +441,7 @@ async function initializeApplication(user) {
   await loadActivity();
   if (!sessionIsCurrent(generation, userId)) return;
   showApplication(currentUser);
+  offerPhoneLink(user, generation);
   if (!activityTimer) {
     activityTimer = setInterval(loadActivity, 2500);
   }

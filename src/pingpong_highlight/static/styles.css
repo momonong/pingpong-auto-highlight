@@ -329,6 +329,10 @@ details[open] > summary .guide-toggle::after { content: " −"; }
 .admin-loading, .admin-empty { color: var(--muted); font-size: 13px; padding-block: 12px; }
 .danger { color: var(--error); }
 .admin-password-dialog { width: min(100% - 24px, 460px); color: var(--ink); background: var(--surface); border: 1px solid var(--control); border-radius: var(--radius); padding: 18px; }
+#phoneMatch { padding: 12px; text-align: center; letter-spacing: .16em; font-size: 1.7rem; font-variant-numeric: tabular-nums; background: var(--soft); border-radius: var(--radius); }
+#phoneOwner { overflow-wrap: anywhere; }
+#phoneDialog button { min-height: 48px; }
+#forgetPhones { margin: 0 16px 16px; color: var(--error); }
 .admin-password-dialog::backdrop { background: #13282070; }
 .admin-password-dialog form { display: grid; gap: 10px; }
 .admin-password-actions { display: flex; gap: 8px; justify-content: end; }

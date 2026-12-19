@@ -39,6 +39,10 @@ internal data class StudioActions(
     val requestCloudCode: (PCloudCodeDelivery) -> Unit = {},
     val cancelCloudLogin: () -> Unit = {},
     val disconnect: () -> Unit = {},
+    val phoneLogin: () -> Unit = {},
+    val openPhoneApproval: () -> Unit = {},
+    val cancelPhoneLink: () -> Unit = {},
+    val expireSession: () -> Unit = {},
     val refresh: () -> Unit = {},
     val submit: (String) -> Unit = {},
     val submitBatch: (List<String>) -> Unit = {},
@@ -216,7 +220,14 @@ internal data class StudioActions(
                 }
                 Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }) {
                     val pickRow: (String) -> Unit = { selected = it; driveEditor = false }
-                    val openSettings = { returnAfterLogin = true; settings = true }
+                    val openSettings = {
+                        if (state.phoneLinked && state.session == null) act.phoneLogin()
+                        else {
+                            returnAfterLogin = state.session == null
+                            settings = true
+                            if (state.session == null && state.phoneCode == null && state.cloudChallenge == null) act.phoneLogin()
+                        }
+                    }
                     val pickDrive = { driveEditor = true; act.offerLink("") }
                     val library: @Composable (Boolean) -> Unit = { companion ->
                         if (highlights) HighlightLibrary(state, highlightListState, selected, pickRow,
@@ -312,7 +323,7 @@ internal data class StudioActions(
             updateLogin = true
             returnAfterLogin = true
             settings = true
-            if (rejected != null && state.workspaceSession?.sameLogin(rejected) == true) act.disconnect()
+            if (rejected != null && state.workspaceSession?.sameLogin(rejected) == true) act.expireSession()
         },
         onResumeUpdate = { updateLogin = false; updateOpen = true },
     ) { updateOpen = false }
@@ -370,9 +381,22 @@ internal data class StudioActions(
         if (!companion && state.session == null) item {
             Surface(shape=RoundedCornerShape(8.dp), color=c.surfaceContainer, onClick=settings) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment=Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) { SectionTitle("登入剪輯工作區"); Subtext("送出原片後可追蹤剪輯進度") }
+                    Glyph(Mark.Fingerprint, size=26.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        SectionTitle(if (state.phoneLinked) "指紋登入" else "連結這支手機")
+                        Subtext(if (state.phoneLinked) "開啟你的比賽精華" else "首次確認後就能用指紋登入")
+                    }
                     Glyph(Mark.Chevron,size=16.dp)
                 }
+            }
+        }
+        if (state.workspaceSession?.isOfficialUpdateWorkspace == true && !state.phoneLinked) item {
+            OutlinedButton(onClick = act.phoneLogin, enabled = state.initialized && !state.connecting,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Glyph(Mark.Fingerprint)
+                Spacer(Modifier.width(8.dp))
+                Text(if (state.connecting) "驗證中…" else "啟用指紋登入")
             }
         }
         state.receiving?.let { item { Subtext(it); LinearProgressIndicator(Modifier.fillMaxWidth(),color=c.secondary) } }

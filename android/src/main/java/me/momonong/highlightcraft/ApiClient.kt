@@ -248,8 +248,39 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         return me(session)
     }
 
-    fun me(session: CraftSession): CraftSession =
-        request("/api/auth/me", 200, session = session) { response ->
+    internal fun beginPhone(
+        publicKey: String, linked: Boolean, existing: CraftSession?,
+    ): PhoneChallenge {
+        val input = JsonObject().apply {
+            addProperty("public_key", publicKey)
+            addProperty("mode", when {
+                linked -> "login"
+                existing != null -> "upgrade"
+                else -> "link"
+            })
+        }
+        return request("/api/auth/phone/start", 200, "POST", existing, body = input.jsonBody(), client = PHONE_CLIENT) {
+            val data = it.payload()
+            PhoneChallenge(data.requiredText("challenge"), data.text("approval"))
+        }
+    }
+
+    internal fun finishPhone(challenge: PhoneChallenge, signature: String): CraftSession {
+        val input = JsonObject().apply {
+            addProperty("challenge", challenge.nonce)
+            addProperty("signature", signature)
+        }
+        val session = request("/api/auth/phone/finish", 200, "POST", body = input.jsonBody(), client = PHONE_CLIENT) {
+            val cookie = loginCookie(it)
+            sessionFrom(it.payload(), cookie.name, cookie.value, cookie.expiresAt)
+        }
+        return verifiedSession(session, PHONE_CLIENT)
+    }
+
+    fun me(session: CraftSession): CraftSession = verifiedSession(session, CLIENT)
+
+    private fun verifiedSession(session: CraftSession, client: OkHttpClient): CraftSession =
+        request("/api/auth/me", 200, session = session, client = client) { response ->
             val verified = sessionFrom(
                 response.payload(), session.cookieName, session.cookieValue, session.expiresAt,
             )
@@ -509,7 +540,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
             "pingpong_session_" + hash.take(6).joinToString("") { "%02x".format(it) }
         }
         return candidates.singleOrNull { it.name == expectedName } ?: candidates.singleOrNull()
-            ?: throw IOException("登入回覆缺少可驗證的工作區登入憑證。")
+            ?: throw IOException("伺服器未提供有效的登入憑證。")
     }
 
     private fun sessionFrom(
@@ -550,7 +581,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         read: (Response) -> T,
     ): T {
         if (session != null && (session.cloud != null || session.base != base)) {
-            throw IOException("登入憑證不屬於這個工作區。")
+            throw IOException("登入憑證與伺服器不符。")
         }
         val request = Request.Builder().url(workspace.endpoint(path)).method(method, body?.singleAttempt())
             .header("Accept", "application/json")
@@ -575,7 +606,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
             403 -> "目前帳號沒有執行此操作的權限。"
             404 -> "伺服器找不到這筆資料或此功能。"
             429 -> "伺服器收到過多請求，請稍後重試。"
-            in 300..399 -> "工作區網址發生重新導向，請使用服務的正式 HTTPS 網址。"
+            in 300..399 -> "伺服器網址發生重新導向，請使用服務的正式 HTTPS 網址。"
             else -> "伺服器回傳 HTTP $code。"
         }
         val detail = if (code in 400..499) {
@@ -708,6 +739,11 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(45, TimeUnit.SECONDS)
             .connectionPool(ConnectionPool(3, 2, TimeUnit.MINUTES))
+            .build()
+        // Browser approval and the system prompt can outlive a proxy's idle connection.
+        // Use a fresh connection for each one-shot proof without replaying it on failure.
+        private val PHONE_CLIENT = CLIENT.newBuilder()
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
             .build()
         private val REEL_CLIENT = CLIENT.newBuilder().readTimeout(110, TimeUnit.SECONDS).build()
     }

@@ -137,5 +137,33 @@ class BackendJourneyTest {
         }.statusCode)
         assertTrue(!otherPreview.exists())
         assertTrue(resumedApi.recentJobs(other).isEmpty())
+
+        // Use a test key to exercise the Android wire format against real FastAPI.
+        // Only a device can validate the Android Keystore biometric ceremony itself.
+        val pair = java.security.KeyPairGenerator.getInstance("EC").run {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+            generateKeyPair()
+        }
+        val publicKey = java.util.Base64.getEncoder().encodeToString(pair.public.encoded)
+        fun sign(request: PhoneChallenge) = request.sign(
+            java.security.Signature.getInstance("SHA256withECDSA").apply { initSign(pair.private) }
+        )
+        val upgrade = resumedApi.beginPhone(publicKey, linked = false, existing = owner)
+        assertEquals(null, upgrade.approval)
+        val enrolled = resumedApi.finishPhone(upgrade, sign(upgrade))
+        assertEquals(owner.userId, enrolled.userId)
+        val login = resumedApi.beginPhone(publicKey, linked = true, existing = null)
+        val signature = sign(login)
+        val fresh = resumedApi.finishPhone(login, signature)
+        assertEquals(owner.userId, fresh.userId)
+        assertTrue(resumedApi.recentJobs(fresh).any { it.id == jobId })
+        assertEquals(401, assertThrows(CraftApiException::class.java) {
+            resumedApi.finishPhone(login, signature)
+        }.statusCode)
+        resumedApi.logout(fresh)
+        val revoked = resumedApi.beginPhone(publicKey, linked = true, existing = null)
+        assertEquals(403, assertThrows(CraftApiException::class.java) {
+            resumedApi.finishPhone(revoked, sign(revoked))
+        }.statusCode)
     }
 }

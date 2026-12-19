@@ -1,6 +1,8 @@
 package me.momonong.highlightcraft
 
 import android.app.Application
+import android.security.keystore.KeyPermanentlyInvalidatedException
+import java.security.Signature
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -61,6 +63,8 @@ internal data class StudioState(
     val films: List<Film> = emptyList(),
     val receiving: String? = null,
     val connecting: Boolean = false,
+    val phoneLinked: Boolean = false,
+    val phoneCode: String? = null,
     val refreshing: Boolean = false,
     val importing: Boolean = false,
     val pendingSubmit: String? = null,
@@ -181,7 +185,11 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
     private val intake = IntakeRepository(app)
     private val transfers = TransferStore(app)
     private val preferences = app.getSharedPreferences("studio", 0)
-    private val state = MutableStateFlow(StudioState(address = preferences.getString("address", null)?.takeIf(String::isNotBlank) ?: CraftApi.DEFAULT_BASE))
+    private var pendingPhone: PhoneChallenge? = null
+    private val state = MutableStateFlow(StudioState(
+        address = preferences.getString("address", null)?.takeIf(String::isNotBlank) ?: CraftApi.DEFAULT_BASE,
+        phoneLinked = preferences.contains("phoneOwner"),
+    ))
     val screen = state.asStateFlow()
     private var drafts = emptyList<IntakeDraft>()
     private var local = emptyList<TransferItem>()
@@ -330,12 +338,15 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
 
     fun connect(address: String, username: String, password: String) {
         if (state.value.connecting || state.value.session != null) return
+        cancelPhoneLink()
         state.update { it.copy(connecting = true, error = null) }
         viewModelScope.launch {
             try {
                 val signed = withContext(Dispatchers.IO) {
                     CraftApi(address.trim()).login(username.trim(), password).also { sessions.save(it) }
                 }
+                if (signed.isOfficialUpdateWorkspace &&
+                    preferences.getString("phoneOwner", null) != signed.userId) resetPhone()
                 preferences.edit { putString("address", signed.base) }
                 state.update { it.copy(session = signed, address = signed.base, syncError = null, message = "已登入 ${signed.displayName}") }
                 reloadLocal()
@@ -344,7 +355,109 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
             finally { state.update { it.copy(connecting = false) } }
         }
     }
-    fun disconnect() {
+
+    fun approvalUrl(): String? = pendingPhone?.approval?.let {
+        "${CraftApi.DEFAULT_BASE}/#link-phone=$it"
+    }
+
+    fun cancelPhoneLink() {
+        if (state.value.connecting) return
+        pendingPhone = null
+        state.update { it.copy(phoneCode = null, error = null) }
+    }
+
+    private fun resetPhone() {
+        pendingPhone = null
+        preferences.edit { remove("phoneOwner") }
+        state.update { it.copy(phoneLinked = false, phoneCode = null) }
+    }
+
+    fun phoneLogin(checkDevice: () -> Unit, authenticate: suspend (Signature) -> Signature) {
+        val screen = state.value
+        val current = screen.session
+        if (!screen.initialized || screen.connecting || current != null &&
+            (!current.isOfficialUpdateWorkspace || screen.phoneLinked)) return
+        state.update { it.copy(connecting = true, error = null) }
+        viewModelScope.launch {
+            try {
+                checkDevice()
+                val api = CraftApi()
+                val challenge = pendingPhone ?: withContext(Dispatchers.IO) {
+                    val key = PhoneKey.publicKey(create = !screen.phoneLinked)
+                    try {
+                        api.beginPhone(key, screen.phoneLinked, current)
+                    } catch (error: CraftApiException) {
+                        if (error.statusCode == 401 && current != null) throw ExpiredPhoneSession()
+                        throw error
+                    }
+                }.also {
+                    if (it.approval != null) {
+                        pendingPhone = it
+                        state.update { value -> value.copy(phoneCode = it.matchCode) }
+                        return@launch
+                    }
+                }
+                val signer = withContext(Dispatchers.IO) { PhoneKey.signer() }
+                val unlocked = authenticate(signer)
+                val owner = current?.userId ?: preferences.getString("phoneOwner", null)
+                val signed = withContext(Dispatchers.IO) {
+                    api.finishPhone(challenge, challenge.sign(unlocked)).also {
+                        check(owner == null || it.userId == owner) { "帳號不符，請重新連結。" }
+                        check(state.value.session === current) { "登入狀態已變更，請重試。" }
+                        sessions.save(it)
+                    }
+                }
+                pendingPhone = null
+                preferences.edit { putString("address", signed.base); putString("phoneOwner", signed.userId) }
+                state.update { it.copy(session = signed, address = signed.base, phoneCode = null,
+                    phoneLinked = true, syncError = null, message = if (screen.phoneLinked) null else "已啟用指紋登入") }
+                reloadLocal()
+                refresh()
+            } catch (_: PromptClosed) {
+                // Cancellation leaves the current account, pending link and drafts untouched.
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                val message = when {
+                    error is KeyPermanentlyInvalidatedException || error is MissingPhoneKey -> {
+                        resetPhone()
+                        "指紋設定已變更，請重新連結手機。"
+                    }
+                    error is ExpiredPhoneSession -> {
+                        if (current != null && state.value.session === current) {
+                            sync?.cancel()
+                            expireLogin(current)
+                        }
+                        "登入已過期，請連結這支手機。"
+                    }
+                    error is CraftApiException && error.statusCode == 409 ->
+                        "請先在網頁確認代碼並允許登入，再回來用指紋登入。"
+                    error is CraftApiException && error.statusCode == 401 -> {
+                        if (pendingPhone == null) "驗證逾時，請再試一次。"
+                        else {
+                            resetPhone()
+                            "連結已過期，請重新連結手機。"
+                        }
+                    }
+                    error is CraftApiException && error.statusCode == 403 -> {
+                        resetPhone()
+                        "手機授權已失效，請重新連結。"
+                    }
+                    error is CraftApiException && error.statusCode == 429 -> "嘗試次數過多，請稍後再試。"
+                    error is CraftApiException && error.statusCode == 404 -> "服務尚未支援指紋登入。"
+                    error is java.security.GeneralSecurityException || error is java.security.ProviderException ->
+                        "無法使用這支手機的指紋。請確認 Android 已設定指紋。"
+                    error is java.io.IOException && error !is CraftApiException &&
+                        error.javaClass == java.io.IOException::class.java -> error.message ?: "請稍後重試。"
+                    else -> "未能完成指紋登入，請檢查連線後重試。"
+                }
+                notifyError(message)
+            } finally {
+                state.update { it.copy(connecting = false) }
+            }
+        }
+    }
+
+    fun disconnect(expired: Boolean = false) {
         val old = state.value.session ?: return
         if (state.value.connecting || state.value.pendingSubmit != null || state.value.receiving != null || state.value.importing) return
         state.update { it.copy(connecting = true) }
@@ -353,11 +466,21 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
             try {
                 TransferService.pauseAll(app)
                 withContext(Dispatchers.IO) { sessions.clear() }
+                val removePhone = !expired && old.isOfficialUpdateWorkspace && state.value.phoneLinked
+                if (removePhone) resetPhone()
                 state.update { it.copy(session = null, films = emptyList(), completedJobs=emptyMap(), cloudFolderUrl = null,
                     hasEarlierJobs = false, loadingEarlierJobs = false, historyError = null,
                     cloudChallenge = null, error = null, syncError = null, refreshing = false, driveArchiveEnabled = null, retryingArchive = null) }
                 clearJobHistory(); drive = emptyList(); drafts = emptyList(); local = emptyList(); originals = emptyList()
                 reloadLocal()
+                if (expired) return@launch
+                if (removePhone) {
+                    try { withContext(Dispatchers.IO) { PhoneKey.forget() } }
+                    catch (e: Exception) {
+                        if (e is CancellationException) throw e
+                        notifyError("手機金鑰未能移除，請在網頁的帳號安全解除綁定。")
+                    }
+                }
                 try { withContext(Dispatchers.IO) {
                     if (old.cloud != null) cloudApi.logout(old.cloud) else CraftApi(old.base).logout(old)
                 } }
@@ -403,13 +526,7 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
                 if (e is CancellationException) throw e
                 if (state.value.session == session) {
                     if ((e is CraftApiException && e.statusCode == 401) || (e is PCloudException && e.isSessionExpired)) {
-                        TransferService.pauseAll(app)
-                        withContext(Dispatchers.IO) { sessions.clearIfCurrent(session) }
-                        state.update { it.copy(session=null, films=emptyList(), completedJobs=emptyMap(), refreshing=false,
-                            hasEarlierJobs = false, loadingEarlierJobs = false, historyError = null,
-                            syncError=null, cloudFolderUrl=null, driveArchiveEnabled=null, retryingArchive=null, error="登入已過期。請用同一個帳號登入以繼續上傳。") }
-                        clearJobHistory(); drive=emptyList(); drafts=emptyList(); local=emptyList(); originals=emptyList()
-                        reloadSafely()
+                        expireLogin(session)
                     } else if (earlier) state.update { it.copy(historyError = e.message ?: "無法讀取更早的比賽。") }
                     else state.update { it.copy(syncError = e.message ?: "暫時無法更新影片清單。") }
                 }
@@ -417,6 +534,23 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
                 if (state.value.session == session) state.update { it.copy(refreshing = false, loadingEarlierJobs = false) }
             }
         }
+    }
+
+    private suspend fun expireLogin(session: CraftSession) {
+        TransferService.pauseAll(app)
+        withContext(Dispatchers.IO) { sessions.clearIfCurrent(session) }
+        if (state.value.session !== session) return
+        state.update { it.copy(session = null, films = emptyList(), completedJobs = emptyMap(), refreshing = false,
+            hasEarlierJobs = false, loadingEarlierJobs = false, historyError = null,
+            syncError = null, cloudFolderUrl = null, driveArchiveEnabled = null, retryingArchive = null,
+            error = when {
+                !session.isOfficialUpdateWorkspace -> "請重新登入以繼續上傳。"
+                it.phoneLinked -> "請用指紋重新登入。"
+                else -> "請重新連結以繼續上傳。"
+            }) }
+        clearJobHistory()
+        drive = emptyList(); drafts = emptyList(); local = emptyList(); originals = emptyList()
+        reloadSafely()
     }
 
     private suspend fun clearJobHistory() {
@@ -545,13 +679,13 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
         if (film.source == Source.Draft) {
             return PlaybackMedia(requireNotNull(drafts.firstOrNull { it.id == film.id }?.file))
         }
-        val session = requireNotNull(state.value.workspaceSession) { "請先登入剪輯工作區。" }
+        val session = requireNotNull(state.value.workspaceSession) { "請先登入。" }
         val job = requireNotNull(jobs.firstOrNull { it.id == film.id }) { "這場比賽已不在影片庫。" }
         val name = if (video == null) requireNotNull(job.previewFilename) { "這支影片還沒有可播放的成品。" }
             else job.videos.firstOrNull { it.filename == video.filename }?.filename ?: error("這段影片已不在成品清單。")
         fun checkViewer() {
             check(state.value.workspaceSession == session) { "已切換帳號。" }
-            check(session.expiresAt > System.currentTimeMillis()) { "登入已過期。請重新登入工作區。" }
+            check(session.expiresAt > System.currentTimeMillis()) { "請重新登入後繼續。" }
         }
         checkViewer()
         val key = PlaybackKey(session.owner(), job.id, name, job.mediaRevision)
@@ -572,7 +706,7 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
     }
 
     suspend fun prepareHighlights(film: Film, names: List<String>, progress: (String) -> Unit): PreparedHighlightShare {
-        val session = requireNotNull(state.value.workspaceSession) { "請先登入剪輯工作區。" }
+        val session = requireNotNull(state.value.workspaceSession) { "請先登入。" }
         val job = requireNotNull(jobs.firstOrNull { it.id == film.id }) { "這場比賽已不在影片庫。" }
         val wanted = names.toSet()
         val clips = job.videos.filter { it.kind != HighlightKind.Other && it.filename in wanted }

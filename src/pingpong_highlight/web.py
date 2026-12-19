@@ -65,6 +65,7 @@ from pingpong_highlight.drive_archive import (
     drive_archive_filename,
 )
 from pingpong_highlight.jobs import JobManager
+from pingpong_highlight.phone_auth import PhoneChallenges, WaitingForApproval, parse_phone_key
 from pingpong_highlight.pipeline.media import (
     MAX_SELECTED_REEL_BYTES,
     MediaError,
@@ -360,6 +361,21 @@ class DriveImportRequest(BaseModel):
 class LoginRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=MAX_PASSWORD_LENGTH)
+
+
+class PhoneStart(BaseModel):
+    public_key: str = Field(min_length=1, max_length=192)
+    mode: Literal["login", "link", "upgrade"]
+
+
+class PhoneApproval(BaseModel):
+    approval: str = Field(pattern=r"^[0-9a-f]{32}$")
+    user_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class PhoneProof(BaseModel):
+    challenge: str = Field(pattern=r"^[0-9a-f]{64}$")
+    signature: str = Field(min_length=1, max_length=128)
 
 
 class CreateUserRequest(BaseModel):
@@ -739,6 +755,8 @@ def create_app(
     )
     static_dir = Path(__file__).parent / "static"
     login_rate_limiter = LoginRateLimiter()
+    phone_rate_limiter = LoginRateLimiter(attempt_limit=24)
+    phones = PhoneChallenges()
     login_hash_limiter = anyio.CapacityLimiter(2)
     login_pending_slots = threading.BoundedSemaphore(4)
     selected_reel_slots = anyio.Semaphore(SELECTED_REEL_CONCURRENCY)
@@ -779,7 +797,7 @@ def create_app(
 
     app = FastAPI(
         title="Ping-Pong Auto Highlight",
-        version="1.8.3",
+        version="1.9.0",
         lifespan=lifespan,
         root_path=settings.root_path,
         docs_url=None,
@@ -939,6 +957,9 @@ def create_app(
             )
         except StateConflict as exc:
             raise HTTPException(status_code=401, detail="Invalid username or password") from exc
+        return session_response(user, token, expires_at)
+
+    def session_response(user: UserRecord, token: str, expires_at: datetime) -> JSONResponse:
         response = JSONResponse(_user_payload(user))
         response.set_cookie(
             settings.session_cookie_name,
@@ -951,6 +972,81 @@ def create_app(
             samesite="strict",
         )
         return response
+
+    def phone_limit(request: Request) -> None:
+        address = _login_client_address(request, proxy_provider=settings.trusted_proxy_provider)
+        retry = phone_rate_limiter.consume(address)
+        if retry is not None:
+            raise HTTPException(429, "Try again later", headers={"Retry-After": str(retry)})
+
+    def account_session(request: Request) -> str:
+        session_id = getattr(request.state, "auth_session_id", None)
+        if not session_id:
+            raise HTTPException(401, "Sign in to manage phones")
+        return session_id
+
+    @app.post("/api/auth/phone/start")
+    async def start_phone(payload: PhoneStart, request: Request) -> dict[str, str | None]:
+        phone_limit(request)
+        sponsor = None
+        if payload.mode == "upgrade":
+            await _authorize_request(request)
+            sponsor = account_session(request)
+        try:
+            return phones.start(
+                parse_phone_key(payload.public_key),
+                register=payload.mode != "login",
+                sponsor=sponsor,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, "Invalid phone key") from exc
+        except OverflowError as exc:
+            raise HTTPException(429, "Try again later") from exc
+
+    @app.post("/api/auth/phone/approve", status_code=204)
+    async def approve_phone(
+        payload: PhoneApproval, request: Request, user: AuthenticatedUser
+    ) -> Response:
+        phone_limit(request)
+        session_id = account_session(request)
+        if request.headers.get("X-HighlightCraft-Phone") != "approve" or user.id != payload.user_id:
+            raise HTTPException(403, "Account confirmation required")
+        if not phones.approve(payload.approval, session_id):
+            raise HTTPException(410, "Expired phone link")
+        return Response(status_code=204)
+
+    @app.post("/api/auth/phone/finish")
+    async def finish_phone(payload: PhoneProof, request: Request) -> JSONResponse:
+        phone_limit(request)
+        try:
+            entry = phones.finish(payload.challenge, payload.signature)
+        except WaitingForApproval as exc:
+            raise HTTPException(409, "Pending phone approval") from exc
+        if entry is None:
+            raise HTTPException(401, "Invalid or expired phone proof")
+        token = generate_session_token()
+        expires_at = datetime.now(UTC) + timedelta(seconds=settings.session_ttl_seconds)
+        try:
+            user = database.phone_session(
+                entry.key,
+                hash_session_token(token),
+                expires_at,
+                register=entry.registration,
+                upgrade=entry.upgrade,
+                sponsor=entry.sponsor,
+                approved_at=entry.approved_at,
+            )
+        except StateConflict as exc:
+            raise HTTPException(403, "Phone authorization required") from exc
+        return session_response(user, token, expires_at)
+
+    @app.post("/api/auth/phone/revoke", status_code=204)
+    async def revoke_phones(request: Request, user: AuthenticatedUser) -> Response:
+        account_session(request)
+        if request.headers.get("X-HighlightCraft-Phone") != "revoke":
+            raise HTTPException(403, "Account confirmation required")
+        database.forget_phones(user.id)
+        return Response(status_code=204)
 
     @app.get("/api/auth/me")
     async def auth_me(user: AuthenticatedUser) -> dict[str, Any]:

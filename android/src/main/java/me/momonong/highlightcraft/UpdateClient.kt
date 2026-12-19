@@ -78,7 +78,7 @@ internal class UpdateClient(private val packageName: String, private val http: O
                         when (it.code) {
                             200 -> read(it.body)
                             401 -> if (cookie != null) {
-                                throw UpdateSignInRequired("登入已失效。請重新登入官方剪輯工作區。")
+                                throw UpdateSignInRequired("登入已失效。請重新驗證身分。")
                             } else {
                                 throw UpdateFailure("目前無法讀取更新資訊（HTTP 401）。")
                             }
@@ -110,10 +110,10 @@ internal class UpdateClient(private val packageName: String, private val http: O
 
 internal fun requireUpdateSession(session: CraftSession?): CraftSession {
     if (session == null || !session.isOfficialUpdateWorkspace) {
-        throw UpdateSignInRequired("請先登入官方剪輯工作區，再下載更新。")
+        throw UpdateSignInRequired("請先確認身分，再下載更新。")
     }
     if (session.expiresAt <= System.currentTimeMillis()) {
-        throw UpdateSignInRequired("登入已過期。請重新登入官方剪輯工作區。")
+        throw UpdateSignInRequired("登入已過期。請重新驗證身分。")
     }
     return session
 }

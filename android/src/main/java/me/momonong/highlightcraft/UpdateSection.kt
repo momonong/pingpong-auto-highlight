@@ -167,7 +167,7 @@ internal class UpdateViewModel(
 
     private suspend fun requireCurrentLogin(session: CraftSession) {
         if (!withContext(Dispatchers.IO) { isCurrentSession(session) }) {
-            throw UpdateSignInRequired("工作區登入已變更，請登入官方剪輯工作區後再試。")
+            throw UpdateSignInRequired("登入狀態已變更，請重新驗證身分。")
         }
     }
 
@@ -191,7 +191,7 @@ internal class UpdateViewModel(
         if (current is UpdateState.Downloading && current.session != null &&
             session?.sameLogin(current.session) != true) {
             downloadJob?.cancel()
-            state.value = current.signInRequired("工作區登入已變更，下載已停止。")
+            state.value = current.signInRequired("登入狀態已變更，下載已停止。")
             return false
         }
         if (current !is UpdateState.SignInRequired || !current.waiting ||
@@ -421,12 +421,12 @@ internal fun UpdatePrompt(
         }
     }
     AlertDialog(onDismissRequest = { if (!installing) close() }, title = {
-        Text(release?.let { "發現新版本 ${it.versionName} (Build ${it.versionCode})" } ?: "版本更新",
+        Text(release?.let { "發現新版本 ${it.versionName}" } ?: "版本更新",
             Modifier.semantics { heading() })
     }, text = {
         Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("目前版本 ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                Text("目前版本 ${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodyMedium)
                 if (state is UpdateState.Available) {
                     Text("下載大小 ${byteLabel(state.release.sizeBytes)}", style = MaterialTheme.typography.bodyMedium)
@@ -452,7 +452,7 @@ internal fun UpdatePrompt(
             is UpdateState.SignInRequired -> if (onReauthenticate != null) {
                 Button(onClick = {
                     if (updater.beginReauthentication(session)) onReauthenticate(state.rejected)
-                }) { Text(if (state.rejected == null) "登入工作區" else "重新登入") }
+                }) { Text(if (state.rejected == null) "繼續登入" else "重新登入") }
             }
             is UpdateState.Failed -> Button(onClick = updater::check) { Text("重試") }
             is UpdateState.Ready -> Button(onClick = { updater.requestInstallation() },

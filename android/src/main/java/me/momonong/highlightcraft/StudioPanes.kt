@@ -74,12 +74,12 @@ import kotlinx.coroutines.delay
     Pane {
         SectionTitle("上傳目的地")
         if (state.session == null) {
-            Text("剪輯工作區", style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Medium)
-            Subtext("登入後可將原片送往工作區，並在手機查看剪輯進度與成品。")
-            OutlinedButton(onClick=settings, modifier=Modifier.heightIn(min=48.dp)) { Text("登入剪輯工作區") }
+            Text("HighlightCraft", style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Medium)
+            Subtext("連結後就能傳送原片、查看進度與播放精華。")
+            OutlinedButton(onClick=settings, modifier=Modifier.heightIn(min=48.dp)) { Text(if (state.phoneLinked) "指紋登入" else "連結這支手機") }
         } else {
             Text(state.session.displayName, style=MaterialTheme.typography.headlineSmall, fontWeight=FontWeight.Medium)
-            Subtext(if (state.session.cloud != null) CLOUD_FOLDER_LABEL else state.session.base)
+            if (state.session.cloud != null) Subtext(CLOUD_FOLDER_LABEL)
             HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
             Subtext(when {
                 state.session.cloud != null -> "原片可傳到已登入的 pCloud。"
@@ -125,7 +125,7 @@ import kotlinx.coroutines.delay
                 state.session?.cloud != null -> "原片將傳至已登入的 pCloud。"
                 state.driveArchiveEnabled == true -> "工作區接收原片後，會儲存到它連接的 Google Drive，並開始剪輯。"
                 state.workspaceSession != null -> "原片將送到 ${state.workspaceSession?.displayName} 的剪輯工作區。"
-                else -> "登入工作區可送往剪輯。也可交給手機上的 Google Drive App 手動儲存。"
+                else -> "連結手機後就能送出原片，並在這裡查看剪輯進度。"
             })
         }
         if (film.playable && film.source == Source.Job) {
@@ -137,7 +137,7 @@ import kotlinx.coroutines.delay
         }
         val label = when (film.action) {
             Action.Upload -> when {
-                state.session == null -> "登入工作區後送剪輯"
+                state.session == null -> if (state.phoneLinked) "指紋登入" else "連結手機後送剪輯"
                 state.session.cloud != null -> "傳至 pCloud"
                 state.driveArchiveEnabled == true -> "歸檔原片並送剪輯"
                 else -> "送至剪輯主機"
@@ -192,13 +192,15 @@ import kotlinx.coroutines.delay
     var useWorkspace by rememberSaveable(officialUpdateLogin) {
         mutableStateOf(officialUpdateLogin || state.cloudChallenge == null)
     }
+    var manual by rememberSaveable(officialUpdateLogin, state.session) { mutableStateOf(false) }
+    var custom by rememberSaveable(officialUpdateLogin) { mutableStateOf(false) }
     var username by rememberSaveable(useWorkspace) { mutableStateOf("") }
     var password by remember(useWorkspace) { mutableStateOf("") }
     var signingOut by rememberSaveable { mutableStateOf(false) }
     val session = state.session
     val colors = MaterialTheme.colorScheme
     val fieldShape = RoundedCornerShape(10.dp)
-    val accountTitle = if (session?.cloud != null || session == null && !useWorkspace) "pCloud 帳號" else "工作區帳號"
+    val accountTitle = if (session?.cloud != null || session == null && !useWorkspace) "pCloud 帳號" else "登入與安全"
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier.widthIn(max = 592.dp).fillMaxSize().verticalScroll(rememberScrollState())
@@ -218,13 +220,27 @@ import kotlinx.coroutines.delay
                     shape = RoundedCornerShape(16.dp),
                 ) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (session == null) {
-                            Subtext(if (useWorkspace) "使用桌面版帳號登入。" else "原片會存到 $CLOUD_FOLDER_LABEL。")
+                        if (session == null && !manual && useWorkspace) {
+                            PhoneAccess(state, act)
+                            if (state.phoneCode == null) {
+                                TextButton(onClick = { manual = true }, enabled = !state.connecting,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                                    Text("其他登入方式")
+                                }
+                            }
+                            state.error?.let { Text(it, color = colors.error) }
+                        } else if (session == null) {
+                            if (!useWorkspace) Subtext("原片會存到 $CLOUD_FOLDER_LABEL。")
                             if (state.cloudChallenge != null && !useWorkspace) {
                                 CloudVerification(state.cloudChallenge, state.connecting, act)
                             } else {
-                                if (useWorkspace) OutlinedTextField(
-                                    value = address, onValueChange = { address = it }, label = { Text("工作區網址") },
+                                if (useWorkspace && !officialUpdateLogin) {
+                                    TextButton(onClick = { custom = !custom }, enabled = !state.connecting) {
+                                        Text(if (custom) "使用預設主機" else "使用其他主機")
+                                    }
+                                }
+                                if (useWorkspace && custom && !officialUpdateLogin) OutlinedTextField(
+                                    value = address, onValueChange = { address = it }, label = { Text("伺服器網址") },
                                     modifier = Modifier.fillMaxWidth(), singleLine = true, shape = fieldShape,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                                     enabled = !state.connecting, readOnly = officialUpdateLogin,
@@ -247,24 +263,43 @@ import kotlinx.coroutines.delay
                                     onClick = {
                                         val value = password
                                         password = ""
-                                        if (useWorkspace) act.connect(address, username, value)
+                                        if (useWorkspace) act.connect(if (custom && !officialUpdateLogin) address else CraftApi.DEFAULT_BASE, username, value)
                                         else act.connectCloud(username, value.toCharArray())
                                     },
-                                    enabled = state.initialized && !state.connecting && (!useWorkspace || address.isNotBlank()) &&
+                                    enabled = state.initialized && !state.connecting && (!useWorkspace || !custom || address.isNotBlank()) &&
                                         username.isNotBlank() && password.isNotEmpty(),
                                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                                ) { Text(if (state.connecting) "正在登入…" else if (useWorkspace) "登入工作區" else "登入 pCloud") }
+                                ) { Text(if (state.connecting) "正在登入…" else if (useWorkspace) "使用帳號登入" else "登入 pCloud") }
                                 if (!officialUpdateLogin) TextButton(
                                     onClick = { useWorkspace = !useWorkspace }, enabled = !state.connecting,
                                     modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp),
-                                ) { Text(if (useWorkspace) "改用 pCloud" else "改用剪輯工作區") }
+                                ) { Text(if (useWorkspace) "改用 pCloud" else "改用帳號登入") }
+                                TextButton(
+                                    onClick = { useWorkspace = true; manual = false },
+                                    enabled = !state.connecting,
+                                    modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp),
+                                ) { Text("返回指紋登入") }
                             }
                             state.error?.let { Text(it, color = colors.error) }
                         } else {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text("已登入", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
                                 Text(session.displayName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-                                Subtext(if (session.cloud != null) CLOUD_FOLDER_LABEL else session.base)
+                                if (session.cloud != null) Subtext(CLOUD_FOLDER_LABEL)
+                                else if (!session.isOfficialUpdateWorkspace) Subtext(session.base)
+                            }
+                            if (session.isOfficialUpdateWorkspace) {
+                                if (state.phoneLinked) {
+                                    Row(verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Glyph(Mark.Fingerprint, ink = colors.tertiary)
+                                        Text("指紋登入已啟用", style = MaterialTheme.typography.titleMedium)
+                                    }
+                                    Subtext("登入到期時，用指紋就能繼續。登出會解除本機綁定。")
+                                } else {
+                                    PhoneAccess(state, act)
+                                    state.error?.let { Text(it, color = colors.error) }
+                                }
                             }
                             HorizontalDivider(color = colors.outlineVariant)
                             TextButton(
@@ -282,9 +317,45 @@ import kotlinx.coroutines.delay
         }
     }
     if (signingOut) AlertDialog(onDismissRequest={signingOut=false}, title={ Text("登出這個帳號？") },
-        text={Text("傳送中的影片會暫停，下次用同一個帳號登入即可繼續。")},
+        text={Text(if (state.phoneLinked && session?.isOfficialUpdateWorkspace == true)
+            "登出會解除這支手機的指紋登入，並暫停影片傳送。"
+            else "傳送中的影片會暫停，下次用同一個帳號登入即可繼續。")},
         confirmButton={ TextButton(onClick={signingOut=false;act.disconnect()}){Text("登出")} },
         dismissButton={ TextButton(onClick={signingOut=false}){Text("取消")} })
+}
+
+@Composable private fun PhoneAccess(state: StudioState, act: StudioActions) {
+    val code = state.phoneCode
+    val action = when {
+        code != null -> "已確認，用指紋登入"
+        state.phoneLinked -> "指紋登入"
+        state.session != null -> "啟用指紋登入"
+        else -> "連結這支手機"
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (code == null) {
+            Subtext(when {
+                state.phoneLinked -> "用手機的指紋開啟你的影片庫。"
+                state.session != null -> "使用目前帳號。下次登入時，只要確認指紋。"
+                else -> "首次連結需要確認帳號。完成後，就能用指紋登入。"
+            })
+        } else {
+            Text("核對手機代碼", style = MaterialTheme.typography.titleMedium)
+            Text(code, style = MaterialTheme.typography.headlineMedium, letterSpacing = 4.sp,
+                fontWeight = FontWeight.SemiBold)
+            Subtext("請在 5 分鐘內開啟網頁，確認代碼相符並允許登入，再回到這裡。")
+            OutlinedButton(onClick = act.openPhoneApproval, enabled = !state.connecting,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("開啟授權頁面") }
+        }
+        Button(onClick = act.phoneLogin, enabled = state.initialized && !state.connecting,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+            Glyph(Mark.Fingerprint)
+            Spacer(Modifier.width(10.dp))
+            Text(if (state.connecting) "驗證中…" else action)
+        }
+        if (code != null) TextButton(onClick = act.cancelPhoneLink, enabled = !state.connecting,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("取消連結") }
+    }
 }
 
 @Composable private fun SettingsUpdateRow(open: () -> Unit) {
@@ -304,7 +375,7 @@ import kotlinx.coroutines.delay
             Glyph(Mark.Refresh, size = 20.dp)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text("應用程式更新", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text("版本 ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}",
+                Text("版本 ${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.bodySmall)
             }
             Glyph(Mark.Chevron, size = 16.dp)
