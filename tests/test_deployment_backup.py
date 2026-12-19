@@ -65,3 +65,51 @@ def test_restore_refuses_path_traversal(tmp_path):
                              '--destination', tmp_path / 'restored'], capture_output=True)
     assert result.returncode != 0
     assert not (tmp_path / 'escaped').exists()
+
+
+def test_restore_accepts_current_schema_and_still_rejects_unknown_tables(tmp_path):
+    from pingpong_highlight.db import Database
+
+    source = tmp_path / "source"
+    db = source / "state.sqlite3"
+    Database(db)
+    for case in ("current", "unknown", "unexpected_columns"):
+        with sqlite3.connect(db) as connection:
+            if case == "unknown":
+                connection.execute("CREATE TABLE unknown_extension (id INTEGER)")
+            elif case == "unexpected_columns":
+                connection.execute("DROP TABLE unknown_extension")
+                connection.execute("ALTER TABLE phone_keys ADD COLUMN unexpected TEXT")
+        archive = tmp_path / f"{case}.tar"
+        with archive.open("xb") as out:
+            subprocess.run(
+                [
+                    sys.executable,
+                    SCRIPT,
+                    "snapshot",
+                    "--source",
+                    source,
+                    "--consistency",
+                    "stopped-writers",
+                ],
+                stdout=out,
+                check=True,
+            )
+        dest = tmp_path / case
+        result = subprocess.run(
+            [sys.executable, SCRIPT, "restore", "--archive", archive, "--destination", dest],
+            capture_output=True,
+        )
+        report = json.loads((dest / "verification.json").read_text())
+        assert report["databases"]["state.sqlite3"]["integrity"] == "ok"
+        if case == "current":
+            assert result.returncode == 0
+            tables = report["databases"]["state.sqlite3"]["tables"]
+            assert {"phone_keys", "local_batch_publications"} <= tables.keys()
+        else:
+            assert result.returncode != 0
+            assert report["incompatible_paths_or_schema"] == [
+                "unknown state tables:unknown_extension"
+                if case == "unknown"
+                else "unexpected state columns:phone_keys"
+            ]

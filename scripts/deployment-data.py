@@ -143,7 +143,14 @@ def inventory(root, source_root):
                              for t in tables}}
         if p.name == 'state.sqlite3':
             known = {'users', 'sessions', 'uploads', 'jobs', 'drive_imports', 'drive_archives',
-                     'annotations', 'cleanup_queue'}
+                     'annotations', 'cleanup_queue', 'local_batch_publications', 'phone_keys'}
+            for table, columns in (
+                ('local_batch_publications', {'source_key', 'user_id', 'job_id'}),
+                ('phone_keys', {'public_key', 'user_id', 'created_at'}),
+            ):
+                if table in tables and {r['name'] for r in c.execute(
+                        f'pragma table_info({table})')} != columns:
+                    incompatible.append('unexpected state columns:' + table)
             if set(tables) - known:
                 incompatible.append('unknown state tables:' + ','.join(sorted(set(tables) - known)))
         if 'uploads' in tables:
