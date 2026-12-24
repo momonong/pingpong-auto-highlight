@@ -108,11 +108,12 @@ async function inspectSession(location, file, { signal = requestController.signa
   });
   const length = Number(response.headers.get("Upload-Length"));
   if (length !== file.size) throw new Error(t("upload.errorSize"));
-  return {
-    location,
-    offset: Number(response.headers.get("Upload-Offset")) || 0,
-    jobId: null,
-  };
+  const value = response.headers.get("Upload-Offset");
+  const offset = Number(value);
+  if (!/^\d+$/.test(value) || !Number.isSafeInteger(offset) || offset > file.size) {
+    throw new Error(t("upload.errorOffset"));
+  }
+  return { location, offset, jobId: null };
 }
 
 async function findOrCreateSession(
@@ -125,8 +126,7 @@ async function findOrCreateSession(
     try {
       return await inspectSession(saved, file, { signal });
     } catch (error) {
-      if (isAborted(error)) throw error;
-      if (!String(error.message).includes("404")) console.info("Starting a new upload:", error);
+      if (error.status !== 404) throw error;
       removeLocalStorage(fileFingerprint);
     }
   }
@@ -157,67 +157,80 @@ async function checksumHeader(blob) {
   return `sha256 ${btoa(binary)}`;
 }
 
-async function serverOffset(location, { signal = requestController.signal } = {}) {
-  const response = await apiFetch(location, {
-    method: "HEAD",
-    signal,
-    headers: { "Tus-Resumable": "1.0.0" },
+// XHR reports bytes handed to the network. Only a PATCH response or HEAD confirms storage.
+function patchChunk(location, offset, blob, checksum, signal, onProgress) {
+  return new Promise((resolve, reject) => {
+    signal.throwIfAborted();
+    const request = new XMLHttpRequest();
+    request.open("PATCH", HC.url(location));
+    request.responseType = "json";
+    request.setRequestHeader("Tus-Resumable", "1.0.0");
+    request.setRequestHeader("Upload-Offset", String(offset));
+    request.setRequestHeader("Content-Type", "application/offset+octet-stream");
+    if (checksum) request.setRequestHeader("Upload-Checksum", checksum);
+    request.upload.onprogress = ({ loaded }) => onProgress(Math.min(loaded, blob.size));
+    request.onload = () => {
+      if (request.status !== 204) {
+        const error = new Error(request.response?.detail || `${request.status} ${request.statusText}`);
+        error.status = request.status;
+        reject(error);
+        return;
+      }
+      resolve({
+        offset: Number(request.getResponseHeader("Upload-Offset")),
+        jobId: request.getResponseHeader("Upload-Job-Id"),
+      });
+    };
+    request.onerror = () => reject(new Error(t("upload.errorChunks")));
+    request.onabort = () => reject(new DOMException("Upload cancelled", "AbortError"));
+    const abort = () => request.abort();
+    signal.addEventListener("abort", abort, { once: true });
+    request.onloadend = () => signal.removeEventListener("abort", abort);
+    request.send(blob);
   });
-  return Number(response.headers.get("Upload-Offset")) || 0;
 }
 
-async function sendChunk(location, offset, blob, { signal = requestController.signal } = {}) {
+async function sendChunk(location, offset, file, end, { signal, onProgress }) {
+  const blob = file.slice(offset, end);
   const checksum = await checksumHeader(blob);
-  let lastError = null;
+  let lastError;
   for (const delay of [0, 700, 1800, 4000]) {
-    if (signal.aborted) {
-      const error = new Error("Upload request was cancelled");
-      error.name = "AbortError";
-      throw error;
-    }
     if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    signal.throwIfAborted();
     try {
-      const headers = {
-        "Tus-Resumable": "1.0.0",
-        "Upload-Offset": String(offset),
-        "Content-Type": "application/offset+octet-stream",
-      };
-      if (checksum) headers["Upload-Checksum"] = checksum;
-      const response = await apiFetch(location, {
-        method: "PATCH",
-        headers,
-        body: blob,
-        signal,
-      });
-      return {
-        offset: Number(response.headers.get("Upload-Offset")),
-        jobId: response.headers.get("Upload-Job-Id"),
-      };
+      // If a response was lost, reconcile first. A failed HEAD must never trigger a blind PATCH.
+      if (lastError) {
+        const recovered = await inspectSession(location, file, { signal });
+        if (recovered.offset !== offset) return recovered;
+      }
+      return await patchChunk(location, offset, blob, checksum, signal, onProgress);
     } catch (error) {
       if (isAborted(error)) throw error;
+      onProgress(0);
+      if (error.status === 401 || error.status === 403 || error.status === 404) throw error;
       lastError = error;
-      try {
-        const recovered = await serverOffset(location, { signal });
-        if (recovered > offset) return { offset: recovered, jobId: null };
-      } catch (_) {
-        // The retry loop will surface the original transfer error.
-      }
     }
   }
-  throw lastError || new Error(t("upload.errorChunks"));
+  const recovered = await inspectSession(location, file, { signal });
+  if (recovered.offset === offset) throw lastError;
+  return recovered;
 }
 
-function setTransferProgress(offset, total, startedAt) {
-  const fraction = total ? Math.min(1, offset / total) : 0;
-  const percent = Math.round(fraction * 100);
-  const elapsed = Math.max(0.25, (performance.now() - startedAt) / 1000);
-  const speed = offset / elapsed;
+function transferBytes(bytes) {
+  return bytes < 1024 ** 2 ? formatBytes(bytes) : `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+}
+
+function setTransferProgress({ sent, confirmed, total, resumedAt, startedAt }) {
+  const percent = total && confirmed === total ? 100 : Math.min(99, Math.floor(100 * sent / (total || 1)));
+  const elapsed = Math.max(0.001, (performance.now() - startedAt) / 1000);
   elements.transferPercent.textContent = `${percent}%`;
   elements.transferBar.style.width = `${percent}%`;
-  setText(elements.transferDetail, "upload.progress", {
-    offset: formatBytes(offset),
-    total: formatBytes(total),
-    speed: formatBytes(speed),
+  const pending = sent === total && confirmed < total;
+  setText(elements.transferDetail, pending ? "upload.confirming" : "upload.progress", {
+    sent: transferBytes(sent),
+    total: transferBytes(total),
+    confirmed: transferBytes(confirmed),
+    speed: transferBytes((sent - resumedAt) / elapsed),
   });
 }
 
@@ -240,30 +253,43 @@ async function releaseWakeLock(lock = wakeLock) {
 }
 
 async function uploadSelectedFile(file, { generation, userId, signal }) {
-  const startedAt = performance.now();
-  setTransferProgress(0, file.size, startedAt);
+  elements.transferPercent.textContent = "0%";
+  elements.transferBar.style.width = "0%";
+  setText(elements.transferDetail, "transfer.creatingSession");
   setText(elements.transferLabel, "upload.creatingConnection");
   const session = await findOrCreateSession(file, { signal, userId });
   if (!sessionIsCurrent(generation, userId)) return false;
   let offset = session.offset;
   let jobId = session.jobId;
-  setTransferProgress(offset, file.size, startedAt);
+  let startedAt = performance.now();
+  const updateProgress = (loaded = 0) => {
+    if (!sessionIsCurrent(generation, userId) || signal.aborted) return;
+    setTransferProgress({
+      sent: offset + loaded, confirmed: offset, total: file.size, resumedAt: session.offset, startedAt,
+    });
+  };
+  updateProgress();
   setText(elements.transferLabel, offset ? "upload.continuing" : "upload.sending");
 
   while (offset < file.size) {
     while (paused && sessionIsCurrent(generation, userId)) {
+      const pauseStart = performance.now();
       await new Promise((resolve) => setTimeout(resolve, 250));
+      startedAt += performance.now() - pauseStart;
     }
     if (!sessionIsCurrent(generation, userId)) return false;
     const end = Math.min(offset + chunkSize, file.size);
-    const result = await sendChunk(session.location, offset, file.slice(offset, end), { signal });
+    const result = await sendChunk(session.location, offset, file, end, {
+      signal, onProgress: updateProgress,
+    });
     if (!sessionIsCurrent(generation, userId)) return false;
-    if (!Number.isFinite(result.offset) || result.offset <= offset) {
+    if (result.offset !== end) {
+      updateProgress();
       throw new Error(t("upload.errorOffset"));
     }
     offset = result.offset;
     jobId = result.jobId || jobId;
-    setTransferProgress(offset, file.size, startedAt);
+    updateProgress();
   }
 
   if (!jobId) {

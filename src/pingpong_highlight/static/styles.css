@@ -285,6 +285,8 @@ input::placeholder { color: var(--muted); }
 .transfer { display: grid; gap: 7px; padding: 11px; border: 1px solid var(--line); border-radius: var(--radius); }
 .transfer-file, .transfer-row.muted { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .transfer-row { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
+#transferDetail { white-space: pre-line; line-height: 1.55; font-variant-numeric: tabular-nums; }
+#pauseButton { flex: none; }
 .source-divider { margin: 5px 0; border: 0; border-top: 1px solid var(--line); }
 .drive-source { display: grid; gap: 9px; }
 .drive-source-heading b, .drive-source-heading small { display: block; }

@@ -138,10 +138,10 @@
             <span data-i18n="upload.start">開始上傳與製作</span>
           </button>
 
-          <div id="transferPanel" class="transfer" hidden aria-live="polite">
+          <div id="transferPanel" class="transfer" hidden>
             <p id="transferFile" class="transfer-file"></p>
             <div class="transfer-row">
-              <strong id="transferLabel" data-i18n="transfer.preparing">準備中</strong>
+              <strong id="transferLabel" aria-live="polite" data-i18n="transfer.preparing">準備中</strong>
               <span id="transferPercent">0%</span>
             </div>
             <div class="progress-track"><span id="transferBar"></span></div>
