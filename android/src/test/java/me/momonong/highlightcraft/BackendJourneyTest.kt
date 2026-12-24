@@ -40,7 +40,8 @@ class BackendJourneyTest {
         assertTrue(api.recentJobs(owner).isEmpty())
         assertTrue(api.recentJobs(other).isEmpty())
 
-        val initial = api.transferEndpoint(owner, ApiCancellation())
+        val sent = mutableListOf<Long>()
+        val initial = api.transferEndpoint(owner, ApiCancellation()) { sent += it }
         val chunkSize = initial.chunkSize(source.length())
         assertTrue("Fixture must span at least three PATCH requests", source.length() > 2L * chunkSize)
         var saved = TransferItem(
@@ -56,22 +57,28 @@ class BackendJourneyTest {
             TransferEngine(initial).run(saved, source) { saved = it }
         }
         assertEquals(0L, saved.offset)
+        assertTrue(sent.any { it in 1L until chunkSize })
+        assertEquals(chunkSize, sent.last())
         val uploadId = checkNotNull(saved.uploadId)
-        assertEquals(TransferOffset(source.length(), chunkSize.toLong()), initial.inspect(uploadId))
+        assertEquals(TransferOffset(source.length(), chunkSize), initial.inspect(uploadId))
 
         val foreign = api.transferEndpoint(other, ApiCancellation())
         val deniedHead = assertThrows(CraftApiException::class.java) { foreign.inspect(uploadId) }
         assertEquals(404, deniedHead.statusCode)
 
         val resumedApi = CraftApi(base, allowLoopbackHttp = true)
-        val resumed = resumedApi.transferEndpoint(resumedApi.me(owner), ApiCancellation())
+        sent.clear()
+        val resumed = resumedApi.transferEndpoint(resumedApi.me(owner), ApiCancellation()) { sent += it }
         val offsets = mutableListOf<Long>()
         TransferEngine(resumed).run(saved.copy(status = TransferStatus.PAUSED), source) {
             assertEquals(uploadId, it.uploadId)
             offsets += it.offset
             saved = it
         }
-        assertEquals(chunkSize.toLong(), offsets[1])
+        assertEquals(chunkSize, offsets[1])
+        assertEquals(chunkSize, sent.first())
+        assertTrue(sent.zipWithNext().all { (a, b) -> b >= a })
+        assertEquals(source.length(), sent.last())
         assertEquals(TransferStatus.COMPLETED, saved.status)
         assertEquals(source.length(), saved.offset)
         val jobId = checkNotNull(saved.jobId)

@@ -46,6 +46,34 @@ class TransferStoreScopeTest {
         }
     }
 
+    @Test fun inFlightBytesNeverBecomeAResumeCheckpoint() {
+        val context = RuntimeEnvironment.getApplication()
+        val store = TransferStore(context)
+        val intake = IntakeStore(context.noBackupFilesDir.resolve("intake"))
+        val source = context.cacheDir.resolve("partial.mp4").apply { writeText("0123456789") }
+        val id = queuedDraft(intake, store, source).id
+        val run = checkNotNull(store.reserveRun(account, id))
+        try {
+            val item = checkNotNull(store.findCheckpoint(account, id))
+            store.update(account, item.copy(status = TransferStatus.RUNNING, offset = 4L))
+            TransferRuns.report(run, UploadProgress(7L, 3L))
+            val display = transferFilm(store.list(account).single(), false, TransferRuns.progress.value[id])
+            assertEquals(0.7f, display.fraction!!, 0.001f)
+            assertTrue(display.context.contains("已確認 4 B"))
+            assertTrue(display.context.contains("3 B/s"))
+            assertEquals(4L, store.findCheckpoint(account, id)!!.offset)
+            run.cancel()
+            TransferRuns.report(run, UploadProgress(10L, null))
+            assertEquals(7L, TransferRuns.progress.value[id]?.sent)
+        } finally {
+            TransferRuns.release(run)
+        }
+        assertNull(TransferRuns.progress.value[id])
+        val paused = store.list(account).single()
+        assertEquals(TransferStatus.PAUSED, paused.status)
+        assertEquals(4L, paused.offset)
+    }
+
     @Test fun rejectsAFilenameAliasedToAnotherIntakeId() {
         val context = RuntimeEnvironment.getApplication()
         val wrongId = UUID.randomUUID().toString()

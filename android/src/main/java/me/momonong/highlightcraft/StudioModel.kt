@@ -100,15 +100,28 @@ internal fun byteLabel(bytes: Long): String {
     return "${DecimalFormat(if (n >= 100) "0" else "0.#").format(n)} ${units[unit]}"
 }
 
+private fun uploadAmount(bytes: Long): String {
+    val mib = 1024L * 1024
+    return if (bytes < mib) byteLabel(bytes) else "${DecimalFormat("#,##0.0").format(bytes.toDouble() / mib)} MiB"
+}
+
 private fun draftFilm(d: IntakeDraft) = Film("draft/${d.id}", d.id, d.displayName, Source.Draft,
     "待送出", byteLabel(d.sizeBytes), "原片目前存放在這支手機。",
     file = d.file, action = Action.Upload, playable = true,
     driveOriginal = DriveOriginal(d.id, d.displayName, d.sizeBytes))
 
-private fun transferFilm(t: TransferItem, cloud: Boolean): Film {
+internal fun transferFilm(t: TransferItem, cloud: Boolean, progress: UploadProgress? = null): Film {
+    val live = progress?.takeIf { !cloud && t.status == TransferStatus.RUNNING && it.sent in t.offset..t.size }
+    val sent = live?.sent ?: t.offset
+    val speed = live?.bytesPerSecond?.let { "平均 ${byteLabel(it)}/s\n" }.orEmpty()
     val (status, info, action) = when (t.status) {
         TransferStatus.READY -> Triple("等待上傳", "影片已加入佇列，可以開始傳送。", Action.Resume)
-        TransferStatus.RUNNING -> Triple("上傳中", "進度依主機已儲存的資料量計算。需要時可暫停，再從同一位置續傳。", Action.Pause)
+        TransferStatus.RUNNING -> if (cloud) {
+            Triple("上傳中", "進度依主機已儲存的資料量計算。需要時可暫停，再從同一位置續傳。", Action.Pause)
+        } else {
+            Triple(if (sent == t.size) "等待工作區確認" else "上傳中",
+                "${speed}工作區已確認 ${uploadAmount(t.offset)}，暫停後會從確認的位置續傳。", Action.Pause)
+        }
         TransferStatus.PAUSED -> Triple("已暫停", "繼續上傳時會從伺服器確認的位置接續。", Action.Resume)
         TransferStatus.FAILED -> Triple("上傳待處理", t.error ?: "請確認網路與帳號後再試。", Action.Resume)
         TransferStatus.CREATE_UNCERTAIN -> Triple("需要核對", t.error ?: "請到工作區確認伺服器是否已建立這筆上傳。", Action.Workspace)
@@ -123,9 +136,12 @@ private fun transferFilm(t: TransferItem, cloud: Boolean): Film {
         TransferStatus.COMPLETED, TransferStatus.DISCARDED -> FilmStage.Finished
         else -> FilmStage.Pending
     }
+    val caption = if (!cloud && t.status == TransferStatus.RUNNING) {
+        "已送出 ${uploadAmount(sent)} / ${uploadAmount(t.size)}"
+    } else "${byteLabel(t.offset)} / ${byteLabel(t.size)}"
     return Film("transfer/${t.id}", t.id, t.filename, Source.Transfer, status,
-        "${byteLabel(t.offset)} / ${byteLabel(t.size)}", info,
-        if (t.size > 0) (t.offset.toFloat() / t.size).coerceIn(0f, 1f) else null,
+        caption, info,
+        if (t.size > 0) (sent.toFloat() / t.size).coerceIn(0f, 1f) else null,
         action = action, stage = stage, error = t.status in listOf(TransferStatus.FAILED, TransferStatus.CREATE_UNCERTAIN),
         driveOriginal = if (t.status in setOf(TransferStatus.READY, TransferStatus.PAUSED,
             TransferStatus.FAILED, TransferStatus.CREATE_UNCERTAIN)) DriveOriginal(t.id, t.filename, t.size) else null,
@@ -235,6 +251,14 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
         }
     }
 
+    init {
+        viewModelScope.launch {
+            TransferRuns.progress.collect {
+                if (local.any { it.status == TransferStatus.RUNNING }) composeFilms()
+            }
+        }
+    }
+
     private fun fail(e: Exception) {
         if (e is CancellationException) throw e
         state.update { it.copy(error = e.message?.take(350) ?: "作業未完成，請再試一次。") }
@@ -257,8 +281,10 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
             Film("cloud/${file.fileId}", file.fileId.toString(), file.name, Source.Cloud, "已存到 pCloud",
                 byteLabel(file.size), CLOUD_FOLDER_LABEL, action = Action.Workspace)
         }
+        val progress = TransferRuns.progress.value
         val films = drafts.map(::draftFilm) +
-            transfersForDisplay.map { transferFilm(it, cloud) } + remoteFilms + drive.map(::driveFilm) + jobs.map(::jobFilm)
+            transfersForDisplay.map { transferFilm(it, cloud, progress[it.id]) } +
+            remoteFilms + drive.map(::driveFilm) + jobs.map(::jobFilm)
         val replacements = local.mapNotNull { t ->
             if (t.status == TransferStatus.COMPLETED && t.jobId in knownJobs) "transfer/${t.id}" to "job/${t.jobId}" else null
         }.toMap()

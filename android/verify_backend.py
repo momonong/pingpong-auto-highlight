@@ -21,7 +21,7 @@ import uvicorn
 
 HOST = "127.0.0.1"
 ROOT_PATH = "/highlightcraft"
-CHUNK_BYTES = 4096
+CHUNK_BYTES = 8 * 1024**2
 MEDIA_NAME = "桌球 合成測試.mp4"
 HOP_HEADERS = {"connection", "keep-alive", "transfer-encoding"}
 
@@ -56,6 +56,7 @@ class SyntheticProcessor:
 class Disconnects:
     def __init__(self):
         self.events: list[str] = []
+        self.accepted: list[int] = []
         self.lock = threading.Lock()
 
     def drop(self, request: BaseHTTPRequestHandler, response: http.client.HTTPResponse) -> bool:
@@ -63,6 +64,7 @@ class Disconnects:
             return False
         with self.lock:
             if request.command == "PATCH" and response.status == 204:
+                self.accepted.append(int(request.headers["Content-Length"]))
                 if not self.events:
                     self.events.append("first PATCH")
                     return True
@@ -168,6 +170,11 @@ def verify(backend_root: Path, command: list[str], fixture_dir: Path) -> int:
         ],
         check=True,
     )
+    # A valid MP4 free box spans two full workspace chunks without encoding a long clip.
+    padding = 2 * CHUNK_BYTES
+    with media.open("ab") as output:
+        output.write(padding.to_bytes(4, "big") + b"free")
+        output.truncate(output.tell() + padding - 8)
     settings = Settings(
         data_dir=fixture_dir / "data",
         upload_token=secrets.token_urlsafe(32),
@@ -175,7 +182,7 @@ def verify(backend_root: Path, command: list[str], fixture_dir: Path) -> int:
         root_path=ROOT_PATH,
         allowed_hosts=(HOST,),
         max_chunk_bytes=CHUNK_BYTES,
-        max_upload_bytes=1024 * 1024,
+        max_upload_bytes=3 * CHUNK_BYTES,
         download_min_free_bytes=0,
     )
     app = create_app(settings, processor=SyntheticProcessor(media))
@@ -231,6 +238,9 @@ def verify(backend_root: Path, command: list[str], fixture_dir: Path) -> int:
         raise RuntimeError("測試未涵蓋前段 PATCH、恢復 HEAD 與最後 PATCH 的斷線")
     if database.count_uploads() != 1 or database.count_jobs() != 1:
         raise RuntimeError("同一檔案未恰好建立一筆上傳與一筆工作")
+    print(f"工作區確認收到的分段大小（bytes）為 {disconnects.accepted}")
+    if disconnects.accepted != [CHUNK_BYTES, CHUNK_BYTES, media.stat().st_size - padding]:
+        raise RuntimeError("手機沒有依工作區的分段大小上傳，或重送了已確認的資料")
     def frame_count(path: Path) -> int:
         result = subprocess.run([
             "ffprobe", "-v", "error", "-select_streams", "v:0", "-count_frames",

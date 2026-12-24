@@ -114,8 +114,12 @@ import kotlinx.coroutines.delay
         Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
             Text(film.status,Modifier.weight(1f),color=if (film.error) c.error else c.onSurface,
                 fontWeight=FontWeight.Medium)
-            film.fraction?.let { Text("${(it*100).roundToInt()}%", color=c.secondary,
-                style=MaterialTheme.typography.titleLarge.copy(fontFeatureSettings="tnum")) }
+            film.fraction?.let {
+                val percent = (it * 100).roundToInt()
+                val shown = if (film.action == Action.Pause) minOf(percent, 99) else percent
+                Text("$shown%", color=c.secondary,
+                    style=MaterialTheme.typography.titleLarge.copy(fontFeatureSettings="tnum"))
+            }
         }
         film.fraction?.let { Meter(it) }
         Subtext(film.caption)

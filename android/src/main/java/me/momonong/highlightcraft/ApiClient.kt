@@ -453,9 +453,13 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
             response.payload().items("imports").map { it.driveImport() }
         }
 
-    internal fun transferEndpoint(session: CraftSession, cancellation: ApiCancellation): TransferEndpoint =
+    internal fun transferEndpoint(
+        session: CraftSession,
+        cancellation: ApiCancellation,
+        onSent: (Long) -> Unit = {},
+    ): TransferEndpoint =
         object : TransferEndpoint {
-            override fun chunkSize(size: Long): Int =
+            override fun chunkSize(size: Long): Long =
                 request("/api/config", 200, session = session, cancellation = cancellation) { response ->
                     val config = response.payload()
                     val maxSize = config.integer("max_upload_size")
@@ -464,7 +468,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                     }
                     val limit = config.integer("chunk_size")
                     if (limit <= 0) throw IOException("伺服器的分塊大小設定無效。")
-                    minOf(limit, MAX_CHUNK_SIZE).toInt()
+                    limit
                 }
 
             override fun create(item: TransferItem): String {
@@ -496,16 +500,33 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                     TransferOffset(it.longHeader("Upload-Length"), it.longHeader("Upload-Offset"))
                 }
 
-            override fun patch(id: String, offset: Long, bytes: ByteArray): TransferPatch {
-                val checksum = Base64.getEncoder().encodeToString(
-                    MessageDigest.getInstance("SHA-256").digest(bytes),
-                )
+            override fun patch(id: String, chunk: UploadChunk): TransferPatch {
+                val digest = MessageDigest.getInstance("SHA-256")
+                chunk.read { bytes, count ->
+                    cancellation.ensureActive()
+                    digest.update(bytes, 0, count)
+                }
+                val checksum = Base64.getEncoder().encodeToString(digest.digest())
                 val headers = TUS_HEADERS + mapOf(
-                    "Upload-Offset" to offset.toString(),
+                    "Upload-Offset" to chunk.offset.toString(),
                     "Upload-Checksum" to "sha256 $checksum",
                 )
+                val body = object : RequestBody() {
+                    override fun contentType() = CHUNK_TYPE
+                    override fun contentLength() = chunk.length
+                    override fun writeTo(sink: BufferedSink) {
+                        var sent = chunk.offset
+                        onSent(sent)
+                        chunk.read { bytes, count ->
+                            cancellation.ensureActive()
+                            sink.write(bytes, 0, count)
+                            sent += count
+                            onSent(sent)
+                        }
+                    }
+                }
                 return request(
-                    uploadPath(id), 204, "PATCH", session, headers, bytes.toRequestBody(CHUNK_TYPE), cancellation,
+                    uploadPath(id), 204, "PATCH", session, headers, body, cancellation,
                 ) {
                     val jobId = it.header("Upload-Job-Id")
                     if (jobId != null && !API_ENTITY_ID.matches(jobId)) {
@@ -720,7 +741,6 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
 
     companion object {
         const val DEFAULT_BASE = "https://momonong.me/pingpong"
-        private const val MAX_CHUNK_SIZE = 4 * 1024 * 1024L
         private const val MAX_JSON_SIZE = 8 * 1024 * 1024L
         private const val MAX_PREVIEW_SIZE = 1024 * 1024 * 1024L
         private const val PREVIEW_SPACE_RESERVE = 32 * 1024 * 1024L
