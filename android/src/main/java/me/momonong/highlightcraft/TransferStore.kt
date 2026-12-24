@@ -12,6 +12,8 @@ import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 
 class TransferStore(context: Context) {
@@ -203,6 +205,15 @@ internal data class TransferRun(
 
 internal object TransferRuns {
     private val runs = mutableMapOf<String, TransferRun>()
+    // Bytes written to OkHttp are display-only. Never use them as a resume offset.
+    private val live = MutableStateFlow<Map<String, UploadProgress>>(emptyMap())
+    val progress = live.asStateFlow()
+
+    @Synchronized fun report(run: TransferRun, progress: UploadProgress) {
+        if (runs[run.id] === run && !run.cancellation.cancelled) {
+            live.value = live.value + (run.id to progress)
+        }
+    }
 
     @Synchronized fun reserve(run: TransferRun): Boolean =
         runs.putIfAbsent(run.id, run) == null
@@ -213,7 +224,10 @@ internal object TransferRuns {
         runs[id]?.session?.owns(base, userId) == true
 
     @Synchronized fun release(run: TransferRun) {
-        if (runs[run.id] === run) runs.remove(run.id)
+        if (runs[run.id] === run) {
+            runs.remove(run.id)
+            live.value = live.value - run.id
+        }
     }
 
     @Synchronized fun cancelAll() = runs.values.forEach { it.cancel() }

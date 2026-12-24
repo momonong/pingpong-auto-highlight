@@ -21,6 +21,27 @@ import java.io.IOException
 import java.util.concurrent.Executors
 import kotlinx.coroutines.runBlocking
 
+internal data class UploadProgress(val sent: Long, val bytesPerSecond: Long?)
+
+internal class UploadMeter(private val total: Long) {
+    private var startedAt = -1L
+    private var startOffset = 0L
+    private var lastUpdate = 0L
+
+    fun sample(sent: Long, now: Long): UploadProgress? {
+        if (startedAt < 0) {
+            startedAt = now
+            startOffset = sent
+            lastUpdate = now
+        }
+        if (sent < total && now - lastUpdate < 250) return null
+        lastUpdate = now
+        val elapsed = now - startedAt
+        val rate = if (elapsed >= 1000) ((sent - startOffset) * 1000.0 / elapsed).toLong() else null
+        return UploadProgress(sent, rate)
+    }
+}
+
 class TransferService : Service() {
     private val executor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
@@ -95,9 +116,7 @@ class TransferService : Service() {
 
         try {
             ensureActive()
-            fun checkpoint(item: TransferItem) {
-                store.update(run.session, item)
-                latest = item
+            fun updateNotification(item: TransferItem) {
                 val now = SystemClock.elapsedRealtime()
                 if (now - lastNotification >= 1200) {
                     lastNotification = now
@@ -109,10 +128,22 @@ class TransferService : Service() {
                     }
                 }
             }
+            fun checkpoint(item: TransferItem) {
+                store.update(run.session, item)
+                latest = item
+                updateNotification(item)
+            }
             val source = store.source(run.id)
             val cloud = run.session.cloud
             if (cloud == null) {
-                val endpoint = CraftApi(run.session.base).transferEndpoint(run.session, run.cancellation)
+                val meter = UploadMeter(initial.size)
+                val endpoint = CraftApi(run.session.base).transferEndpoint(run.session, run.cancellation) { sent ->
+                    meter.sample(sent, SystemClock.elapsedRealtime())?.let { progress ->
+                        ensureActive()
+                        TransferRuns.report(run, progress)
+                        updateNotification(latest.copy(offset = sent))
+                    }
+                }
                 TransferEngine(endpoint).run(initial, source, ::ensureActive, ::checkpoint)
             } else {
                 cloudApi.verifySession(cloud, run.cloudCancellation)
@@ -188,7 +219,8 @@ class TransferService : Service() {
         if (item == null || item.size <= 0) {
             notification.setProgress(100, 0, true)
         } else {
-            val percent = (100.0 * item.offset / item.size).toInt().coerceIn(0, 100)
+            val maxPercent = if (item.status == TransferStatus.COMPLETED) 100 else 99
+            val percent = (100.0 * item.offset / item.size).toInt().coerceIn(0, maxPercent)
             notification.setProgress(100, percent, false)
         }
         packageManager.getLaunchIntentForPackage(packageName)?.let {
@@ -212,7 +244,7 @@ class TransferService : Service() {
         private const val CHANNEL = "highlightcraft-transfer"
 
         fun start(context: Context, id: String) {
-            val session = SessionStore(context).load() ?: throw IOException("請先登入工作區。")
+            val session = SessionStore(context).load() ?: throw IOException("請先登入。")
             val run = TransferStore(context).reserveRun(session, id) ?: return
             try {
                 val intent = Intent(context, TransferService::class.java).putExtra(EXTRA_ID, id)

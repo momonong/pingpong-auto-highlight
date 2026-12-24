@@ -372,11 +372,15 @@ class StudioScreenTest {
         update.assertIsDisplayed().assertHasClickAction()
         val updateBounds = update.getUnclippedBoundsInRoot()
         assertTrue(updateBounds.bottom - updateBounds.top >= 48.dp)
-        onNodeWithText("版本 ${BuildConfig.VERSION_NAME} · Build ${BuildConfig.VERSION_CODE}").assertIsDisplayed()
-        onNodeWithText("工作區網址").assertIsDisplayed()
-        onNodeWithText(CraftApi.DEFAULT_BASE).assertIsDisplayed()
+        onNodeWithText("版本 ${BuildConfig.VERSION_NAME}").assertIsDisplayed()
+        onNodeWithText("伺服器網址").assertDoesNotExist()
+        onNodeWithText(CraftApi.DEFAULT_BASE).assertDoesNotExist()
+        onNodeWithText("密碼").assertDoesNotExist()
+        onNodeWithText("Build", substring=true).assertDoesNotExist()
+        onNodeWithText("連結這支手機").performScrollTo().assertIsDisplayed()
         capture("folded-settings-dark-large")
-        onNodeWithText("登入工作區").performScrollTo().assertIsNotEnabled()
+        onNodeWithText("其他登入方式").performScrollTo().performClick()
+        onNode(hasText("使用帳號登入") and hasClickAction()).performScrollTo().assertIsNotEnabled()
         update.performScrollTo().performClick()
         waitUntil(timeoutMillis = 5000) { onAllNodesWithText("官方更新尚未提供。").fetchSemanticsNodes().isNotEmpty() }
     }
@@ -449,7 +453,9 @@ class StudioScreenTest {
         onNodeWithText("授權讀取更新檔").assertDoesNotExist()
         onNodeWithText("關閉").performClick()
         onNodeWithText("應用程式更新").performClick()
-        onNodeWithText("發現新版本 0.3.1 (Build ${BuildConfig.VERSION_CODE + 1})").assertIsDisplayed()
+        onNodeWithText("發現新版本 0.3.1").assertIsDisplayed()
+        onNodeWithText("目前版本 ${BuildConfig.VERSION_NAME}").assertIsDisplayed()
+        onNodeWithText("Build", substring = true).assertDoesNotExist()
         onNodeWithText("改善折疊螢幕閱讀體驗。").assertIsDisplayed()
         onNodeWithText("立即更新").assertIsDisplayed()
         assertEquals(2, checks)
@@ -544,8 +550,9 @@ class StudioScreenTest {
             })) }
         }
         onNodeWithText("設定", substring = false).performClick()
-        onNodeWithText("改用 pCloud").performClick()
-        onNodeWithText("工作區網址").assertDoesNotExist()
+        onNodeWithText("其他登入方式").performScrollTo().performClick()
+        onNodeWithText("改用 pCloud").performScrollTo().performClick()
+        onNodeWithText("伺服器網址").assertDoesNotExist()
         capture("pcloud-login")
         onNodeWithText("電子郵件").performTextInput(account.email)
         onNodeWithText("密碼").performTextInput("synthetic-only")
@@ -566,16 +573,75 @@ class StudioScreenTest {
             )) }
         }
         onNodeWithText("登入後匯入").performClick()
-        onNodeWithText("工作區帳號").assertIsDisplayed()
+        onNodeWithText("登入與安全").assertIsDisplayed()
+        onNodeWithText("伺服器網址").assertDoesNotExist()
+        onNodeWithText("其他登入方式").performScrollTo().performClick()
+        onNodeWithText("使用其他主機").performScrollTo().performClick()
         capture("folded-first-login")
-        onNodeWithText("工作區網址").performTextReplacement("https://work.test/court")
+        onNodeWithText("伺服器網址").performTextReplacement("https://work.test/court")
         onNodeWithText("帳號", substring=false).performTextInput("fixture")
         onNodeWithText("密碼").performTextInput(UUID.randomUUID().toString())
-        onNodeWithText("登入工作區").performScrollTo().performClick()
+        onNode(hasText("使用帳號登入") and hasClickAction()).performScrollTo().performClick()
         onNodeWithText("開始匯入").assertIsDisplayed()
         assertNull(imported)
         onNodeWithText("開始匯入").performClick()
         assertEquals(url, imported)
+    }
+
+    @Test fun phoneLinkRequiresWebApprovalAndKeepsAccountFieldsCollapsed() = ui {
+        var live by mutableStateOf(StudioState(initialized = true))
+        var opened = 0
+        var requested = 0
+        setContent { CraftTheme { StudioApp(live, null, StudioActions(
+            phoneLogin = { requested++; live = live.copy(phoneCode = "DC031B") },
+            openPhoneApproval = { opened++ },
+            cancelPhoneLink = { live = live.copy(phoneCode = null) },
+        )) } }
+        onNodeWithText("連結這支手機").performClick()
+        onNodeWithText("DC031B").assertIsDisplayed()
+        onNodeWithText("帳號").assertDoesNotExist()
+        onNodeWithText("伺服器網址").assertDoesNotExist()
+        onNodeWithText("密碼").assertDoesNotExist()
+        capture("phone-approval")
+        onNodeWithText("開啟授權頁面").performClick()
+        assertEquals(1, opened)
+        assertEquals(1, requested)
+        onNodeWithText("取消連結").performScrollTo().performClick()
+        onNodeWithText("DC031B").assertDoesNotExist()
+    }
+
+    @Test fun linkedPhoneHasOneTapLoginAndNoServerForm() = ui {
+        var prompts = 0
+        setContent {
+            CraftTheme { StudioApp(StudioState(initialized = true, phoneLinked = true), null,
+                StudioActions(phoneLogin = { prompts++ })) }
+        }
+        onNodeWithText("指紋登入").performClick()
+        assertEquals(1, prompts)
+        onNodeWithText("密碼").assertDoesNotExist()
+        onNodeWithText("伺服器網址").assertDoesNotExist()
+        capture("fingerprint-library")
+        onNodeWithText("設定").performClick()
+        onNodeWithText("指紋登入").performScrollTo().performClick()
+        assertEquals(2, prompts)
+        capture("fingerprint-settings")
+    }
+
+    @Test fun existingOfficialAccountCanEnrollWithoutTypingAPassword() = ui {
+        val signed = CraftSession(OFFICIAL_UPDATE_BASE, "1".repeat(32), "practice", "練球帳號",
+            "fixture", UUID.randomUUID().toString(), Long.MAX_VALUE)
+        var live by mutableStateOf(StudioState(initialized = true, session = signed))
+        setContent {
+            CraftTheme { StudioApp(live, null, StudioActions(phoneLogin = {
+                live = live.copy(phoneLinked = true)
+            })) }
+        }
+        onNodeWithText("啟用指紋登入").performClick()
+        onNodeWithText("設定").performClick()
+        onNodeWithText("指紋登入已啟用").assertIsDisplayed()
+        onNodeWithText("密碼").assertDoesNotExist()
+        onNodeWithText(CraftApi.DEFAULT_BASE).assertDoesNotExist()
+        capture("fingerprint-ready")
     }
 
     private fun ui(block: suspend AndroidComposeUiTest<ComponentActivity>.() -> Unit) {

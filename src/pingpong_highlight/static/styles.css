@@ -285,6 +285,8 @@ input::placeholder { color: var(--muted); }
 .transfer { display: grid; gap: 7px; padding: 11px; border: 1px solid var(--line); border-radius: var(--radius); }
 .transfer-file, .transfer-row.muted { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .transfer-row { display: flex; align-items: center; justify-content: space-between; gap: 7px; }
+#transferDetail { white-space: pre-line; line-height: 1.55; font-variant-numeric: tabular-nums; }
+#pauseButton { flex: none; }
 .source-divider { margin: 5px 0; border: 0; border-top: 1px solid var(--line); }
 .drive-source { display: grid; gap: 9px; }
 .drive-source-heading b, .drive-source-heading small { display: block; }
@@ -329,6 +331,10 @@ details[open] > summary .guide-toggle::after { content: " −"; }
 .admin-loading, .admin-empty { color: var(--muted); font-size: 13px; padding-block: 12px; }
 .danger { color: var(--error); }
 .admin-password-dialog { width: min(100% - 24px, 460px); color: var(--ink); background: var(--surface); border: 1px solid var(--control); border-radius: var(--radius); padding: 18px; }
+#phoneMatch { padding: 12px; text-align: center; letter-spacing: .16em; font-size: 1.7rem; font-variant-numeric: tabular-nums; background: var(--soft); border-radius: var(--radius); }
+#phoneOwner { overflow-wrap: anywhere; }
+#phoneDialog button { min-height: 48px; }
+#forgetPhones { margin: 0 16px 16px; color: var(--error); }
 .admin-password-dialog::backdrop { background: #13282070; }
 .admin-password-dialog form { display: grid; gap: 10px; }
 .admin-password-actions { display: flex; gap: 8px; justify-content: end; }

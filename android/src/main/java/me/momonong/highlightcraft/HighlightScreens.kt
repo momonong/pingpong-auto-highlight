@@ -53,8 +53,8 @@ import kotlinx.coroutines.launch
                 when {
                     !state.initialized || (state.workspaceSession != null && state.refreshing) -> Subtext("正在讀取比賽精華…")
                     state.workspaceSession == null -> {
-                        Subtext("登入剪輯工作區，即可查看已完成的比賽、挑球並分享。")
-                        OutlinedButton(onClick = settings) { Text("登入剪輯工作區") }
+                        Subtext("登入後就能查看比賽精華、挑球並分享。")
+                        OutlinedButton(onClick = settings) { Text(if (state.phoneLinked) "指紋登入" else "連結這支手機") }
                     }
                     state.syncError == null -> {
                         SectionTitle(if (state.hasEarlierJobs) "這批比賽還沒有可播放的精華" else "還沒有可播放的精華")

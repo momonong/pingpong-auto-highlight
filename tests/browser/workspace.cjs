@@ -83,27 +83,48 @@ const net = require('node:net');
     assert.equal(await page.locator('h1:visible').innerText(), '我的影片');
     await page.waitForFunction(() => document.querySelector('#serviceStatus').dataset.state === 'online');
 
-    // Real resumable upload: persist one chunk, lose subsequent responses, reload and resume.
-    let patches = 0;
+    // An in-flight final chunk is not a receipt. Do not count previously saved bytes as speed.
+    const inFlight = await page.evaluate(() => {
+      const mib = 1024 ** 2;
+      const state = {sent: 12 * mib, total: 16 * mib, confirmed: 8 * mib,
+        resumedAt: 8 * mib, startedAt: performance.now() - 2000};
+      setTransferProgress(state);
+      const progress = elements.transferDetail.textContent;
+      setTransferProgress({...state, sent: state.total});
+      return [progress, elements.transferPercent.textContent, elements.transferDetail.textContent];
+    });
+    assert.match(inFlight[0], /已送出 12.0 MiB .*\n工作區已確認 8.0 MiB · 平均 2.0 MiB\/s/);
+    assert.equal(inFlight[1], '99%');
+    assert.match(inFlight[2], /等待最後確認/);
+
+    // Persist one real PATCH but lose its reply. Reconcile via HEAD before sending more.
+    const patchOffsets = [];
     await page.route('**/api/uploads/*', async route => {
-      if (route.request().method() === 'PATCH' && ++patches > 1) return route.abort();
-      return route.continue();
+      if (route.request().method() !== 'PATCH') return route.continue();
+      patchOffsets.push(route.request().headers()['upload-offset']);
+      if (patchOffsets.length === 1) assert.equal((await route.fetch()).status(), 204);
+      return route.abort();
     });
     await page.locator('#addVideoButton').click();
     await page.locator('#videoInput').setInputFiles(media);
+    const nextChunk = page.waitForRequest(request =>
+      request.method() === 'PATCH' && request.headers()['upload-offset'] === '1024');
     await page.locator('#uploadButton').click();
-    await page.waitForFunction(() => document.querySelector('#transferPercent').textContent !== '0%');
+    await nextChunk;
+    await page.waitForFunction(() => document.querySelector('#transferDetail').textContent.includes('工作區已確認 1 KB'));
+    assert.deepEqual(patchOffsets.slice(0, 2), ['0', '1024']);
     await page.reload();
     await page.unroute('**/api/uploads/*');
     await page.locator('#appShell').waitFor({state: 'visible'});
     const partial = await context.request.get(`${url}/api/uploads`);
     const uploads = (await partial.json()).uploads;
-    assert.equal(uploads.length, 1); assert(uploads[0].offset > 0);
+    assert.equal(uploads.length, 1); assert.equal(uploads[0].offset, 1024);
     const originalUploadId = uploads[0].id;
     await page.locator('#addVideoButton').click();
     await page.locator('#videoInput').setInputFiles(media);
     await page.locator('#uploadButton').click();
     await page.locator('#jobList .job.completed').waitFor({timeout: 20000});
+    assert.equal(await page.locator('#transferPercent').textContent(), '100%');
     const jobs = (await (await context.request.get(`${url}/api/jobs?scope=mine`)).json()).jobs;
     assert.equal(jobs.length, 1); assert.equal(jobs[0].upload_id, originalUploadId);
     const card = page.locator('#jobList .job').first();

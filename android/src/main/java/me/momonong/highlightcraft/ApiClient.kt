@@ -248,8 +248,39 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         return me(session)
     }
 
-    fun me(session: CraftSession): CraftSession =
-        request("/api/auth/me", 200, session = session) { response ->
+    internal fun beginPhone(
+        publicKey: String, linked: Boolean, existing: CraftSession?,
+    ): PhoneChallenge {
+        val input = JsonObject().apply {
+            addProperty("public_key", publicKey)
+            addProperty("mode", when {
+                linked -> "login"
+                existing != null -> "upgrade"
+                else -> "link"
+            })
+        }
+        return request("/api/auth/phone/start", 200, "POST", existing, body = input.jsonBody(), client = PHONE_CLIENT) {
+            val data = it.payload()
+            PhoneChallenge(data.requiredText("challenge"), data.text("approval"))
+        }
+    }
+
+    internal fun finishPhone(challenge: PhoneChallenge, signature: String): CraftSession {
+        val input = JsonObject().apply {
+            addProperty("challenge", challenge.nonce)
+            addProperty("signature", signature)
+        }
+        val session = request("/api/auth/phone/finish", 200, "POST", body = input.jsonBody(), client = PHONE_CLIENT) {
+            val cookie = loginCookie(it)
+            sessionFrom(it.payload(), cookie.name, cookie.value, cookie.expiresAt)
+        }
+        return verifiedSession(session, PHONE_CLIENT)
+    }
+
+    fun me(session: CraftSession): CraftSession = verifiedSession(session, CLIENT)
+
+    private fun verifiedSession(session: CraftSession, client: OkHttpClient): CraftSession =
+        request("/api/auth/me", 200, session = session, client = client) { response ->
             val verified = sessionFrom(
                 response.payload(), session.cookieName, session.cookieValue, session.expiresAt,
             )
@@ -422,9 +453,13 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
             response.payload().items("imports").map { it.driveImport() }
         }
 
-    internal fun transferEndpoint(session: CraftSession, cancellation: ApiCancellation): TransferEndpoint =
+    internal fun transferEndpoint(
+        session: CraftSession,
+        cancellation: ApiCancellation,
+        onSent: (Long) -> Unit = {},
+    ): TransferEndpoint =
         object : TransferEndpoint {
-            override fun chunkSize(size: Long): Int =
+            override fun chunkSize(size: Long): Long =
                 request("/api/config", 200, session = session, cancellation = cancellation) { response ->
                     val config = response.payload()
                     val maxSize = config.integer("max_upload_size")
@@ -433,7 +468,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                     }
                     val limit = config.integer("chunk_size")
                     if (limit <= 0) throw IOException("伺服器的分塊大小設定無效。")
-                    minOf(limit, MAX_CHUNK_SIZE).toInt()
+                    limit
                 }
 
             override fun create(item: TransferItem): String {
@@ -465,16 +500,33 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                     TransferOffset(it.longHeader("Upload-Length"), it.longHeader("Upload-Offset"))
                 }
 
-            override fun patch(id: String, offset: Long, bytes: ByteArray): TransferPatch {
-                val checksum = Base64.getEncoder().encodeToString(
-                    MessageDigest.getInstance("SHA-256").digest(bytes),
-                )
+            override fun patch(id: String, chunk: UploadChunk): TransferPatch {
+                val digest = MessageDigest.getInstance("SHA-256")
+                chunk.read { bytes, count ->
+                    cancellation.ensureActive()
+                    digest.update(bytes, 0, count)
+                }
+                val checksum = Base64.getEncoder().encodeToString(digest.digest())
                 val headers = TUS_HEADERS + mapOf(
-                    "Upload-Offset" to offset.toString(),
+                    "Upload-Offset" to chunk.offset.toString(),
                     "Upload-Checksum" to "sha256 $checksum",
                 )
+                val body = object : RequestBody() {
+                    override fun contentType() = CHUNK_TYPE
+                    override fun contentLength() = chunk.length
+                    override fun writeTo(sink: BufferedSink) {
+                        var sent = chunk.offset
+                        onSent(sent)
+                        chunk.read { bytes, count ->
+                            cancellation.ensureActive()
+                            sink.write(bytes, 0, count)
+                            sent += count
+                            onSent(sent)
+                        }
+                    }
+                }
                 return request(
-                    uploadPath(id), 204, "PATCH", session, headers, bytes.toRequestBody(CHUNK_TYPE), cancellation,
+                    uploadPath(id), 204, "PATCH", session, headers, body, cancellation,
                 ) {
                     val jobId = it.header("Upload-Job-Id")
                     if (jobId != null && !API_ENTITY_ID.matches(jobId)) {
@@ -509,7 +561,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
             "pingpong_session_" + hash.take(6).joinToString("") { "%02x".format(it) }
         }
         return candidates.singleOrNull { it.name == expectedName } ?: candidates.singleOrNull()
-            ?: throw IOException("登入回覆缺少可驗證的工作區登入憑證。")
+            ?: throw IOException("伺服器未提供有效的登入憑證。")
     }
 
     private fun sessionFrom(
@@ -550,7 +602,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         read: (Response) -> T,
     ): T {
         if (session != null && (session.cloud != null || session.base != base)) {
-            throw IOException("登入憑證不屬於這個工作區。")
+            throw IOException("登入憑證與伺服器不符。")
         }
         val request = Request.Builder().url(workspace.endpoint(path)).method(method, body?.singleAttempt())
             .header("Accept", "application/json")
@@ -575,7 +627,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
             403 -> "目前帳號沒有執行此操作的權限。"
             404 -> "伺服器找不到這筆資料或此功能。"
             429 -> "伺服器收到過多請求，請稍後重試。"
-            in 300..399 -> "工作區網址發生重新導向，請使用服務的正式 HTTPS 網址。"
+            in 300..399 -> "伺服器網址發生重新導向，請使用服務的正式 HTTPS 網址。"
             else -> "伺服器回傳 HTTP $code。"
         }
         val detail = if (code in 400..499) {
@@ -689,7 +741,6 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
 
     companion object {
         const val DEFAULT_BASE = "https://momonong.me/pingpong"
-        private const val MAX_CHUNK_SIZE = 4 * 1024 * 1024L
         private const val MAX_JSON_SIZE = 8 * 1024 * 1024L
         private const val MAX_PREVIEW_SIZE = 1024 * 1024 * 1024L
         private const val PREVIEW_SPACE_RESERVE = 32 * 1024 * 1024L
@@ -708,6 +759,11 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(45, TimeUnit.SECONDS)
             .connectionPool(ConnectionPool(3, 2, TimeUnit.MINUTES))
+            .build()
+        // Browser approval and the system prompt can outlive a proxy's idle connection.
+        // Use a fresh connection for each one-shot proof without replaying it on failure.
+        private val PHONE_CLIENT = CLIENT.newBuilder()
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
             .build()
         private val REEL_CLIENT = CLIENT.newBuilder().readTimeout(110, TimeUnit.SECONDS).build()
     }

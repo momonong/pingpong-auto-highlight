@@ -8,7 +8,7 @@ Environment=PINGPONG_HOST=127.0.0.1
 Environment=PINGPONG_PORT=18128
 Environment=PINGPONG_ROOT_PATH=/pingpong
 Environment=PINGPONG_PUBLIC_URL=https://momonong.me/pingpong
-Environment=PINGPONG_ALLOWED_HOSTS=momonong.me,127.0.0.1,localhost
+Environment=PINGPONG_ALLOWED_HOSTS=momonong.me,highlightcraft.momonong.me,127.0.0.1,localhost
 Environment=PINGPONG_DATA_DIR=%h/.local/share/highlightcraft-studio/workspace
 Environment=PINGPONG_BOOTSTRAP_ADMIN_USERNAME=momonong
 Environment=PINGPONG_SESSION_COOKIE_SECURE=true

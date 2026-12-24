@@ -40,7 +40,8 @@ class BackendJourneyTest {
         assertTrue(api.recentJobs(owner).isEmpty())
         assertTrue(api.recentJobs(other).isEmpty())
 
-        val initial = api.transferEndpoint(owner, ApiCancellation())
+        val sent = mutableListOf<Long>()
+        val initial = api.transferEndpoint(owner, ApiCancellation()) { sent += it }
         val chunkSize = initial.chunkSize(source.length())
         assertTrue("Fixture must span at least three PATCH requests", source.length() > 2L * chunkSize)
         var saved = TransferItem(
@@ -56,22 +57,28 @@ class BackendJourneyTest {
             TransferEngine(initial).run(saved, source) { saved = it }
         }
         assertEquals(0L, saved.offset)
+        assertTrue(sent.any { it in 1L until chunkSize })
+        assertEquals(chunkSize, sent.last())
         val uploadId = checkNotNull(saved.uploadId)
-        assertEquals(TransferOffset(source.length(), chunkSize.toLong()), initial.inspect(uploadId))
+        assertEquals(TransferOffset(source.length(), chunkSize), initial.inspect(uploadId))
 
         val foreign = api.transferEndpoint(other, ApiCancellation())
         val deniedHead = assertThrows(CraftApiException::class.java) { foreign.inspect(uploadId) }
         assertEquals(404, deniedHead.statusCode)
 
         val resumedApi = CraftApi(base, allowLoopbackHttp = true)
-        val resumed = resumedApi.transferEndpoint(resumedApi.me(owner), ApiCancellation())
+        sent.clear()
+        val resumed = resumedApi.transferEndpoint(resumedApi.me(owner), ApiCancellation()) { sent += it }
         val offsets = mutableListOf<Long>()
         TransferEngine(resumed).run(saved.copy(status = TransferStatus.PAUSED), source) {
             assertEquals(uploadId, it.uploadId)
             offsets += it.offset
             saved = it
         }
-        assertEquals(chunkSize.toLong(), offsets[1])
+        assertEquals(chunkSize, offsets[1])
+        assertEquals(chunkSize, sent.first())
+        assertTrue(sent.zipWithNext().all { (a, b) -> b >= a })
+        assertEquals(source.length(), sent.last())
         assertEquals(TransferStatus.COMPLETED, saved.status)
         assertEquals(source.length(), saved.offset)
         val jobId = checkNotNull(saved.jobId)
@@ -137,5 +144,33 @@ class BackendJourneyTest {
         }.statusCode)
         assertTrue(!otherPreview.exists())
         assertTrue(resumedApi.recentJobs(other).isEmpty())
+
+        // Use a test key to exercise the Android wire format against real FastAPI.
+        // Only a device can validate the Android Keystore biometric ceremony itself.
+        val pair = java.security.KeyPairGenerator.getInstance("EC").run {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+            generateKeyPair()
+        }
+        val publicKey = java.util.Base64.getEncoder().encodeToString(pair.public.encoded)
+        fun sign(request: PhoneChallenge) = request.sign(
+            java.security.Signature.getInstance("SHA256withECDSA").apply { initSign(pair.private) }
+        )
+        val upgrade = resumedApi.beginPhone(publicKey, linked = false, existing = owner)
+        assertEquals(null, upgrade.approval)
+        val enrolled = resumedApi.finishPhone(upgrade, sign(upgrade))
+        assertEquals(owner.userId, enrolled.userId)
+        val login = resumedApi.beginPhone(publicKey, linked = true, existing = null)
+        val signature = sign(login)
+        val fresh = resumedApi.finishPhone(login, signature)
+        assertEquals(owner.userId, fresh.userId)
+        assertTrue(resumedApi.recentJobs(fresh).any { it.id == jobId })
+        assertEquals(401, assertThrows(CraftApiException::class.java) {
+            resumedApi.finishPhone(login, signature)
+        }.statusCode)
+        resumedApi.logout(fresh)
+        val revoked = resumedApi.beginPhone(publicKey, linked = true, existing = null)
+        assertEquals(403, assertThrows(CraftApiException::class.java) {
+            resumedApi.finishPhone(revoked, sign(revoked))
+        }.statusCode)
     }
 }

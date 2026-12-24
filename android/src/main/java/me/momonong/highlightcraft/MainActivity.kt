@@ -80,7 +80,11 @@ class MainActivity : ComponentActivity() {
                             studio.notifyError(error.message ?: "無法將原片交給 Google Drive。")
                         }
                     },
-                    connect = studio::connect, disconnect = studio::disconnect, refresh = studio::refresh,
+                    connect = studio::connect, disconnect = { studio.disconnect() }, refresh = studio::refresh,
+                    phoneLogin = { studio.phoneLogin(::checkBiometric, ::authenticatePhone) },
+                    openPhoneApproval = { studio.approvalUrl()?.let(::openWorkspace) },
+                    cancelPhoneLink = studio::cancelPhoneLink,
+                    expireSession = { studio.disconnect(expired = true) },
                     connectCloud = studio::connectCloud, verifyCloudCode = studio::verifyCloudCode,
                     requestCloudCode = studio::requestCloudCode, cancelCloudLogin = studio::cancelCloudLogin,
                     submit = { id -> askNotifications(); studio.submit(id) },
@@ -100,7 +104,7 @@ class MainActivity : ComponentActivity() {
                         openWorkspace(url)
                     }, preview = studio::preview, earlierJobs = studio::loadEarlierJobs,
                     exportHighlights = { film, clips, destination, progress ->
-                        val session = requireNotNull(studio.screen.value.workspaceSession) { "請先登入剪輯工作區。" }
+                        val session = requireNotNull(studio.screen.value.workspaceSession) { "請先登入。" }
                         val prepared = studio.prepareHighlights(film, clips, progress)
                         try {
                             when (destination) {
@@ -158,6 +162,6 @@ class MainActivity : ComponentActivity() {
     private fun openWorkspace(base: String?) {
         if (base == null) return
         try { startActivity(Intent(Intent.ACTION_VIEW, base.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)) }
-        catch (_: ActivityNotFoundException) { studio.notifyError("手機上沒有可開啟工作區的瀏覽器。") }
+        catch (_: ActivityNotFoundException) { studio.notifyError("手機上沒有可開啟此網頁的瀏覽器。") }
     }
 }

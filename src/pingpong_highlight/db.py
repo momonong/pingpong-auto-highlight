@@ -199,6 +199,20 @@ class Database:
                     last_seen_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS phone_keys (
+                    public_key BLOB PRIMARY KEY NOT NULL,
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS phone_owner_idx ON phone_keys(user_id);
+                CREATE TRIGGER IF NOT EXISTS forget_phones_on_account_change
+                    AFTER UPDATE OF password_hash, active, role ON users
+                    WHEN NEW.password_hash != OLD.password_hash OR
+                         NEW.active != OLD.active OR NEW.role != OLD.role
+                    BEGIN
+                        DELETE FROM phone_keys WHERE user_id = NEW.id;
+                    END;
+
                 CREATE TABLE IF NOT EXISTS uploads (
                     id TEXT PRIMARY KEY,
                     filename TEXT NOT NULL,
@@ -296,6 +310,8 @@ class Database:
                     ON cleanup_queue(path, kind);
                 """
             )
+            self._ensure_column(connection, "sessions", "phone_key", "BLOB")
+            self._ensure_column(connection, "sessions", "phones_revoked_at", "TEXT")
             self._ensure_column(
                 connection,
                 "uploads",
@@ -729,6 +745,84 @@ class Database:
         assert record is not None
         return record
 
+    def phone_session(
+        self,
+        public_key: bytes,
+        token_hash: str,
+        expires_at: datetime,
+        *,
+        register: bool,
+        upgrade: bool,
+        sponsor: str | None,
+        approved_at: datetime | None,
+    ) -> UserRecord:
+        """Bind only from a live account session. Serialize with revocation/password changes."""
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            timestamp = _now()
+            if register:
+                if approved_at is None:
+                    raise StateConflict("Phone approval missing")
+                account = connection.execute(
+                    """SELECT user_id FROM sessions WHERE id = ? AND revoked_at IS NULL
+                       AND expires_at > ? AND phone_key IS NULL
+                       AND (phones_revoked_at IS NULL OR phones_revoked_at < ?)""",
+                    (sponsor, timestamp, _timestamp(approved_at)),
+                ).fetchone()
+                if account is None:
+                    raise StateConflict("Phone approval expired")
+                inserted = connection.execute(
+                    """INSERT OR IGNORE INTO phone_keys (public_key, user_id, created_at)
+                       VALUES (?, ?, ?)""",
+                    (public_key, account["user_id"], timestamp),
+                )
+                if inserted.rowcount != 1:
+                    raise StateConflict("Phone already registered")
+                if upgrade:
+                    # Replace the old app cookie. A browser confirming a new phone stays signed in.
+                    connection.execute(
+                        "UPDATE sessions SET revoked_at = ? WHERE id = ?", (timestamp, sponsor)
+                    )
+            user = self._user(
+                connection.execute(
+                    """SELECT users.* FROM users JOIN phone_keys ON users.id = phone_keys.user_id
+                       WHERE phone_keys.public_key = ? AND users.active = 1""",
+                    (public_key,),
+                ).fetchone()
+            )
+            if user is None:
+                raise StateConflict("Unknown phone")
+            connection.execute(
+                """UPDATE sessions SET revoked_at = ? WHERE phone_key = ?
+                   AND revoked_at IS NULL""",
+                (timestamp, public_key),
+            )
+            connection.execute(
+                """INSERT INTO sessions
+                   (id, user_id, token_hash, expires_at, created_at, last_seen_at, phone_key)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    uuid.uuid4().hex,
+                    user.id,
+                    _token_hash(token_hash),
+                    _timestamp(expires_at),
+                    timestamp,
+                    timestamp,
+                    public_key,
+                ),
+            )
+            return user
+
+    def forget_phones(self, user_id: str) -> None:
+        with self._lock, self._connect() as connection:
+            connection.execute("DELETE FROM phone_keys WHERE user_id = ?", (user_id,))
+            connection.execute(
+                """UPDATE sessions SET phones_revoked_at = :now,
+                       revoked_at = CASE WHEN phone_key IS NOT NULL THEN :now END
+                   WHERE user_id = :owner AND revoked_at IS NULL""",
+                {"now": _now(), "owner": user_id},
+            )
+
     def change_password_and_create_session(
         self,
         user_id: str,
@@ -854,6 +948,12 @@ class Database:
     def revoke_session_by_token_hash(self, token_hash: str) -> bool:
         token_hash = _token_hash(token_hash)
         with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            connection.execute(
+                """DELETE FROM phone_keys WHERE public_key IN
+                   (SELECT phone_key FROM sessions WHERE token_hash = ?
+                    AND revoked_at IS NULL AND expires_at > ?)""", (token_hash, _now()),
+            )
             cursor = connection.execute(
                 """
                 UPDATE sessions SET revoked_at = ?
@@ -865,6 +965,7 @@ class Database:
 
     def revoke_user_sessions(self, user_id: str) -> int:
         with self._lock, self._connect() as connection:
+            connection.execute("DELETE FROM phone_keys WHERE user_id = ?", (user_id,))
             cursor = connection.execute(
                 """
                 UPDATE sessions SET revoked_at = ?

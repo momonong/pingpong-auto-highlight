@@ -38,11 +38,31 @@ internal data class TransferOffset(val length: Long, val offset: Long)
 internal data class TransferPatch(val offset: Long, val jobId: String?)
 internal class TransferCreateRejected(message: String, cause: Throwable) : IOException(message, cause)
 
+// TUS needs the checksum before the body. Read the same range twice with a small,
+// reusable buffer so the workspace's chunk size never becomes a heap allocation.
+internal class UploadChunk(
+    private val input: RandomAccessFile,
+    val offset: Long,
+    val length: Long,
+    private val buffer: ByteArray,
+) {
+    fun read(consume: (ByteArray, Int) -> Unit) {
+        input.seek(offset)
+        var remaining = length
+        while (remaining > 0) {
+            val count = minOf(buffer.size.toLong(), remaining).toInt()
+            input.readFully(buffer, 0, count)
+            consume(buffer, count)
+            remaining -= count
+        }
+    }
+}
+
 internal interface TransferEndpoint {
-    fun chunkSize(size: Long): Int
+    fun chunkSize(size: Long): Long
     fun create(item: TransferItem): String
     fun inspect(id: String): TransferOffset
-    fun patch(id: String, offset: Long, bytes: ByteArray): TransferPatch
+    fun patch(id: String, chunk: UploadChunk): TransferPatch
     fun completedJob(id: String, size: Long): String
 }
 
@@ -113,22 +133,20 @@ internal class TransferEngine(private val endpoint: TransferEndpoint) {
         initial: TransferItem,
         source: File,
         uploadId: String,
-        chunkSize: Int,
+        chunkSize: Long,
         ensureActive: () -> Unit,
         checkpoint: (TransferItem) -> Unit,
     ): TransferItem {
         require(chunkSize > 0)
         var item = initial
         RandomAccessFile(source, "r").use { input ->
-            input.seek(item.offset)
+            val buffer = ByteArray(64 * 1024)
             while (item.offset < item.size) {
                 ensureActive()
-                val bytes = ByteArray(minOf(chunkSize.toLong(), item.size - item.offset).toInt())
-                input.readFully(bytes)
-                val offset = item.offset
-                val expectedOffset = offset + bytes.size
+                val chunk = UploadChunk(input, item.offset, minOf(chunkSize, item.size - item.offset), buffer)
+                val expectedOffset = item.offset + chunk.length
                 val patch = try {
-                    endpoint.patch(uploadId, offset, bytes).also {
+                    endpoint.patch(uploadId, chunk).also {
                         if (it.offset != expectedOffset ||
                             (it.jobId != null && it.offset != item.size)
                         ) throw IOException("伺服器回報的上傳進度無效。")
