@@ -155,6 +155,37 @@ class BackendJourneyTest {
         assertTrue(!otherPreview.exists())
         assertTrue(resumedApi.recentJobs(other).isEmpty())
 
+        assertEquals(1, job.candidateCount)
+        val draft = resumedApi.cuts(owner, job.id, null, ApiCancellation())
+        val candidate = draft.clips.single()
+        assertEquals("pending", candidate.decision)
+        assertEquals("低於模型門檻", candidate.reason)
+        val window = candidate.preview(draft)
+        val excerpt = File(fixtureFile.parentFile, "verified-preview.mp4")
+        resumedApi.downloadCut(owner, job.id, window, excerpt, ApiCancellation()) { _, _ -> }
+        assertEquals("ftyp", String(excerpt.readBytes(), 4, 4, Charsets.US_ASCII))
+        val change = CutEdit(draft, candidate.id, 100, 800, "keep")
+        val edited = resumedApi.cuts(owner, job.id, change, ApiCancellation())
+        assertEquals(100, edited.clips.single().start)
+        assertEquals(edited, resumedApi.cuts(owner, job.id, null, ApiCancellation()))
+        assertEquals(404, assertThrows(CraftApiException::class.java) {
+            resumedApi.cuts(other, job.id, null, ApiCancellation())
+        }.statusCode)
+        assertEquals(409, assertThrows(CraftApiException::class.java) {
+            resumedApi.confirmCuts(owner, job.id, draft, ApiCancellation())
+        }.statusCode)
+        resumedApi.confirmCuts(owner, job.id, edited, ApiCancellation())
+        val finishBy = System.nanoTime() + TimeUnit.SECONDS.toNanos(20)
+        var made = resumedApi.recentJobs(owner).single()
+        while (made.status in listOf("queued", "processing") && System.nanoTime() < finishBy) {
+            Thread.sleep(80)
+            made = resumedApi.recentJobs(owner).single()
+        }
+        assertEquals("completed", made.status)
+        assertEquals(edited.revision, made.renderedRevision)
+        assertEquals(0.1, made.videos.single { it.kind == HighlightKind.Point }.start)
+        assertEquals(edited, resumedApi.cuts(owner, job.id, null, ApiCancellation()))
+
         // Use a test key to exercise the Android wire format against real FastAPI.
         // Only a device can validate the Android Keystore biometric ceremony itself.
         val pair = java.security.KeyPairGenerator.getInstance("EC").run {

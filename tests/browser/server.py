@@ -17,7 +17,7 @@ from pingpong_highlight.web import create_app
 
 
 class PreviewProcessor:
-    def run(self, source, output_dir, progress=None, *, source_name=None):
+    def run(self, source, output_dir, progress=None, *, source_name=None, review_first=False):
         output_dir.mkdir(parents=True, exist_ok=True)
         if progress:
             progress(0.5, "editing-point-reel")

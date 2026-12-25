@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -20,9 +20,12 @@ class MediaInfo:
     rotation: int = 0
     video_profile: str | None = None
     pixel_format: str | None = None
+    creation_time: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
+        # Container timestamps can denote recording end. Do not expose as a start time.
+        del data["creation_time"]
         data["path"] = str(self.path)
         return data
 
@@ -131,3 +134,4 @@ class PointDetection:
     candidates: list[PointCandidate]
     points: list[Point]
     effective_score_threshold: float | None = None
+    marker_results: list[dict[str, Any]] = field(default_factory=list)

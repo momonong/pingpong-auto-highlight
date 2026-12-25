@@ -25,9 +25,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -40,7 +37,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import androidx.lifecycle.viewmodel.compose.viewModel
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -92,9 +88,6 @@ internal class UpdateViewModel(
 ) : AndroidViewModel(application) {
     constructor(application: Application, savedState: SavedStateHandle) :
         this(application, savedState, client = UpdateClient(application.packageName))
-
-    constructor(application: Application, readRelease: suspend () -> UpdateRelease?) :
-        this(application, SavedStateHandle(), readRelease = readRelease)
 
     private val installer = UpdateInstaller(application)
     private val cache = UpdatePackageStore(application.cacheDir, installer::verify)
@@ -348,25 +341,11 @@ internal fun installationNotice(resultCode: Int, result: Intent?): String? {
     }
 }
 
-@Composable
-internal fun UpdateSection(updater: UpdateViewModel = viewModel(), compact: Boolean = false, session: CraftSession? = null) {
-    var open by rememberSaveable { mutableStateOf(false) }
-    UpdateTrigger(compact) { open = true; updater.openPrompt() }
-    UpdatePrompt(updater, open, session) { open = false }
-}
-
 internal fun UpdateViewModel.openPrompt() {
     when (status.value) {
         is UpdateState.Ready, is UpdateState.Available, is UpdateState.SignInRequired -> Unit
         else -> check()
     }
-}
-
-@Composable
-internal fun UpdateTrigger(compact: Boolean, open: () -> Unit) {
-    TextButton(onClick = open, modifier = Modifier.semantics {
-        if (compact) contentDescription = "應用程式更新"
-    }) { Text(if (compact) "更新" else "應用程式更新") }
 }
 
 @Composable

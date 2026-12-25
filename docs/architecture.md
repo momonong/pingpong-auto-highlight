@@ -18,11 +18,27 @@
 
 使用者、password hash、session hash 與 owner 關聯保存在同一個 SQLite state store。一般使用者查詢與修改 upload、Drive import、job、artifact 時都會套用 user scope；administrator 才能管理帳號與檢視全域影片庫。舊 `X-Upload-Token` 僅保留作遷移期相容入口，新頁面與分享網址都不再承載 bearer token。
 
+### 候選草稿與手動輸出
+
+新版客戶端以 TUS 的 `workflow` metadata 傳入 `review`，或在 Drive 匯入設 `review_first=true`。工作區保存此模式，分析只寫 `analysis.json`，將模型建議保留為 `suggested_points`。舊客戶端未指定時沿用自動輸出，仍可複核有候選與原片的舊場次。
+
+`GET /api/jobs/{id}/cuts` 只允許原上傳者讀取。每場比賽依分析內容產生 generation，草稿以原片整數毫秒儲存。POST 同一路徑需帶 generation 與 revision，支援修改一球或省略 id 手動補球。伺服器拒絕過期草稿、越界和短於 0.3 秒或長於 90 秒的片段。預覽由 `GET …/cuts/preview` 按範圍即時產生暫存 MP4。手機快取鍵包含擁有者、場次、分析版本及預覽範圍。兩端在剪點外各預載 6 秒，超過就另取一段。
+
+`POST …/cuts/render` 以同一交易凍結已確認的草稿並排入現有工作佇列。只從原片擷取明確保留的片段。先在暫存目錄合成並驗證，再交換成品，保留原自動版。下一次手動輸出會更新上一次手動版。`GET …/cuts/export` 匯出目前草稿與最後輸出版本。後續用於蒸餾時，須區分 keep、reject、pending。跳過屬於未知，手動補球的 model 為 null。刪除場次會一併刪除草稿。
+
+### Garmin 手動計圈
+
+Studio 1.10.0 在網頁「帳號安全」管理單一手錶。Connect IQ 資料欄位使用既有 HTTPS 入口，透過 Garmin Connect 傳送手動計圈時間。配對、離線補傳、時間對照和測試方式見 [Garmin 說明](../garmin/README.md)。
+
+`POST /api/garmin/pair` 核發五分鐘的配對碼與獨立的隨機憑證。登入者向 `POST /api/garmin/approve` 確認，SQLite 在同一交易中核對帳號與登入狀態、取代原綁定並移除配對碼。手錶使用專用 Bearer 呼叫 `GET /api/garmin/status` 和 `POST /api/highlights/markers`，沒有讀取影片與其他標記的權限。伺服器僅保存憑證摘要。網頁用登入工作階段查詢 `GET /api/garmin` 或向 `POST /api/garmin/revoke` 解除配對。
+
+JobManager 以原片擁有者限定查詢，剪輯在選球前取出時間窗內的標記。首次選球和使用者手動重新處理採用相同規則。分析報告的 `garmin.markers` 提供相對影片秒數及結果，並保留模型原始評分。已完成的成品不會因補傳自動重剪。
+
 ### Mobile upload UI
 
 登入後首頁以影片清單為主；新增來源可展開，管理與人工標記切換獨立檢視，但不切換帳號 scope 或重啟傳輸。播放器保持按需載入；成品下載可直接操作，來源下載與破壞性操作收在次要選單。
 
-前端保留無 build step 的 classic deferred scripts，依 `index.html` 順序共用 `core.js` 的 session/state bindings。`core.js` 管理 DOM references、帳號世代與 API；`uploads.js` 保留續傳協定；`sources.js` 管理來源卡與 Drive；`results.js` 管理影片卡、播放與下載；`annotations.js` 管理標記；`admin.js` 管理帳號／全域資料；`activity.js` 負責輪詢；`workspace.js` 管理檢視與篩選；`app.js` 綁定事件及啟動。這是功能拆分，尚未改成各模組獨立持有 state 的 ES module 架構。語言測試及靜態資源測試涵蓋全部功能檔案。
+前端保留無 build step 的 classic deferred scripts，依 `index.html` 順序共用 `core.js` 的 session/state bindings。`core.js` 管理 DOM references、帳號世代與 API；`uploads.js` 保留續傳協定；`sources.js` 管理來源卡與 Drive；`results.js` 管理影片卡、播放與下載，`cuts.js` 負責挑球、剪點及確認輸出；`annotations.js` 管理標記；`admin.js` 管理帳號／全域資料；`activity.js` 負責輪詢；`workspace.js` 管理檢視與篩選；`app.js` 綁定事件及啟動。這是功能拆分，尚未改成各模組獨立持有 state 的 ES module 架構。語言測試及靜態資源測試涵蓋全部功能檔案。
 
 `connection.js` 使用獨立、禁止 cache 的 `/api/health` 檢查，初始狀態為 checking；每次檢查最多等待 6 秒，完成後 5 秒再查。僅有效的 `status=ok` JSON 回應可顯示 online。離線事件立即取消舊檢查，重新連線／頁面恢復可見時重新驗證；epoch 防止過期回應覆蓋新狀態。這只確認 HTTP 連線，不代表處理器 readiness。影片 API 的讀取有 15 秒期限，失敗時保留舊資料並標示 stale；上傳 PATCH 不套用短期限，以保留慢速網路傳輸行為。
 

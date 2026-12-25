@@ -11,6 +11,7 @@ from pingpong_highlight.config import Settings
 from pingpong_highlight.pipeline import scene_pose, scene_ranker, scene_runtime, scene_v55_ranker
 from pingpong_highlight.pipeline.audio import analyze_audio
 from pingpong_highlight.pipeline.detect import DetectionConfig, detect_points
+from pingpong_highlight.pipeline.markers import MarkerLookup, recording_offsets
 from pingpong_highlight.pipeline.media import (
     MediaError,
     SceneInputUnavailable,
@@ -24,8 +25,9 @@ ProgressCallback = Callable[[float, str], None]
 
 
 class HighlightProcessor:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, marker_lookup: MarkerLookup | None = None):
         self.settings = settings
+        self.marker_lookup = marker_lookup
 
     def run(
         self,
@@ -34,6 +36,7 @@ class HighlightProcessor:
         progress: ProgressCallback | None = None,
         *,
         source_name: str | None = None,
+        review_first: bool = False,
     ) -> dict[str, Any]:
         report = progress or (lambda _value, _stage: None)
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -90,6 +93,7 @@ class HighlightProcessor:
                 return candidates
             return scene_result.candidates
 
+        offsets, clock_conflict = recording_offsets(source_name, media, self.marker_lookup)
         detection = detect_points(
             media.duration,
             audio,
@@ -102,13 +106,14 @@ class HighlightProcessor:
                 post_roll=self.settings.clip_post_roll_seconds,
             ),
             rank_candidates=scene_candidates if scene_weights is not None else None,
+            marker_offsets=offsets,
         )
         scene_used = scene_result is not None
         cascade_version = {
             scene_ranker.FALLBACK_MODEL_VERSION: "v5.1",
             scene_v55_ranker.MODEL_VERSION: "v5.5",
         }.get(scene_result.model if scene_used else None, "v5")
-        points = detection.points
+        points = [] if review_first else detection.points
         counted_decisions = Counter(candidate.selection for candidate in detection.candidates)
         selection_counts = {
             decision: counted_decisions[decision]
@@ -198,6 +203,15 @@ class HighlightProcessor:
             "warnings": warnings,
             "files": [*files, {"name": "analysis.json", "kind": "analysis"}],
         }
+        if review_first:
+            result["suggested_points"] = [p.to_dict() for p in detection.points]
+            result["review_first"] = True
+        if clock_conflict:
+            result["garmin"] = {"clock_conflict": True, "markers": []}
+            warnings.append("無法核對原始錄影時間，這次未套用手錶標記。")
+        elif detection.marker_results:
+            result["garmin"] = {"clock_conflict": False, "markers": detection.marker_results}
+            result["selection"]["marker_priority"] = "unique-manual-lap"
         if scene_used:
             result["scene_model"] = scene_result.evidence()
         analysis_path = output_dir / "analysis.json"

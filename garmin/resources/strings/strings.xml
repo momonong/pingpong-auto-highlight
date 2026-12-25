@@ -1,0 +1,12 @@
+<strings>
+    <string id="AppName">HighlightCraft</string>
+    <string id="Pair">HC  Link code</string>
+    <string id="Connecting">Connecting</string>
+    <string id="Marked">HC  Highlights</string>
+    <string id="Pending">Pending</string>
+    <string id="StorageError">Save failed</string>
+    <string id="WrongUser">Check account</string>
+    <string id="Ready">Press Lap</string>
+    <string id="Synced">Synced</string>
+    <string id="EnterCode">Enter on the web</string>
+</strings>

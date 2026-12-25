@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 import sqlite3
 import threading
 import uuid
@@ -52,6 +53,7 @@ class UploadRecord:
     created_at: str
     updated_at: str
     user_id: str | None = None
+    review_first: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +67,7 @@ class JobRecord:
     result: dict[str, Any] | None
     created_at: str
     updated_at: str
+    cut_plan: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +208,27 @@ class Database:
                     created_at TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS phone_owner_idx ON phone_keys(user_id);
+                CREATE TABLE IF NOT EXISTS garmin_devices (
+                    token_hash TEXT PRIMARY KEY NOT NULL,
+                    code TEXT UNIQUE,
+                    expires_at INTEGER,
+                    user_id TEXT UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+                    CHECK ((user_id IS NULL AND code IS NOT NULL AND expires_at IS NOT NULL)
+                        OR (user_id IS NOT NULL AND code IS NULL AND expires_at IS NULL))
+                );
+                CREATE TRIGGER IF NOT EXISTS unlink_garmin_on_account_change
+                    AFTER UPDATE OF password_hash, active, role ON users
+                    WHEN NEW.password_hash != OLD.password_hash OR
+                         NEW.active != OLD.active OR NEW.role != OLD.role
+                    BEGIN
+                        DELETE FROM garmin_devices WHERE user_id = NEW.id;
+                    END;
+                CREATE TABLE IF NOT EXISTS garmin_markers (
+                    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                    occurred_at INTEGER NOT NULL,
+                    received_at INTEGER NOT NULL,
+                    PRIMARY KEY (user_id, occurred_at)
+                );
                 CREATE TRIGGER IF NOT EXISTS forget_phones_on_account_change
                     AFTER UPDATE OF password_hash, active, role ON users
                     WHEN NEW.password_hash != OLD.password_hash OR
@@ -237,6 +261,15 @@ class Database:
                     result_json TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS cut_reviews (
+                    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                    generation TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    sheet_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (job_id, generation)
                 );
 
                 -- Keep the owner's publication reference after a normal job deletion.
@@ -310,6 +343,9 @@ class Database:
                     ON cleanup_queue(path, kind);
                 """
             )
+            self._ensure_column(connection, "jobs", "cut_plan_json", "TEXT")
+            for table in ("uploads", "drive_imports"):
+                self._ensure_column(connection, table, "review_first", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column(connection, "sessions", "phone_key", "BLOB")
             self._ensure_column(connection, "sessions", "phones_revoked_at", "TEXT")
             self._ensure_column(
@@ -356,6 +392,7 @@ class Database:
             content_type=row["content_type"],
             status=row["status"],
             path=Path(row["path"]),
+            review_first=bool(row["review_first"]),
             job_id=row["job_id"],
             user_id=row["user_id"],
             created_at=row["created_at"],
@@ -374,6 +411,7 @@ class Database:
             stage=row["stage"],
             error=row["error"],
             result=json.loads(row["result_json"]) if row["result_json"] else None,
+            cut_plan=json.loads(row["cut_plan_json"]) if row["cut_plan_json"] else None,
             created_at=row["created_at"],
             updated_at=row["updated_at"],
         )
@@ -745,6 +783,102 @@ class Database:
         assert record is not None
         return record
 
+    def start_garmin_pairing(self, token_hash: str, now: int) -> str:
+        with self._lock, self._connect() as connection:
+            connection.execute("DELETE FROM garmin_devices WHERE expires_at <= ?", (now,))
+            if (
+                connection.execute(
+                    "SELECT COUNT(*) FROM garmin_devices WHERE user_id IS NULL"
+                ).fetchone()[0]
+                >= 256
+            ):
+                raise OverflowError
+            while True:
+                code = f"{secrets.randbelow(100_000_000):08d}"
+                if not connection.execute(
+                    "SELECT 1 FROM garmin_devices WHERE code = ?", (code,)
+                ).fetchone():
+                    break
+            connection.execute(
+                "INSERT INTO garmin_devices(token_hash, code, expires_at) VALUES (?, ?, ?)",
+                (_token_hash(token_hash), code, now + 300),
+            )
+            return code
+
+    def approve_garmin(self, user_id: str, session_id: str, code: str, now: int) -> bool:
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            # A stale browser or a changed account must never replace a working link.
+            valid = connection.execute(
+                """SELECT 1 FROM garmin_devices d, sessions s, users u
+                   WHERE d.code = ? AND d.expires_at > ? AND s.id = ?
+                     AND s.revoked_at IS NULL AND s.expires_at > ?
+                     AND s.user_id = ? AND u.id = s.user_id AND u.active = 1""",
+                (code, now, session_id, _now(), user_id),
+            ).fetchone()
+            if not valid:
+                return False
+            connection.execute("DELETE FROM garmin_devices WHERE user_id = ?", (user_id,))
+            connection.execute(
+                """UPDATE garmin_devices SET user_id = ?, code = NULL, expires_at = NULL
+                   WHERE code = ?""",
+                (user_id, code),
+            )
+            return True
+
+    def garmin_owner(self, token_hash: str, now: int) -> str | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                """SELECT user_id FROM garmin_devices
+                   WHERE token_hash = ? AND (user_id IS NOT NULL OR expires_at > ?)""",
+                (_token_hash(token_hash), now),
+            ).fetchone()
+            if row is None:
+                raise StateConflict("Unknown watch")
+            return row["user_id"]
+
+    def unlink_garmin(self, user_id: str) -> None:
+        with self._lock, self._connect() as connection:
+            connection.execute("DELETE FROM garmin_devices WHERE user_id = ?", (user_id,))
+
+    def garmin_status(self, user_id: str) -> dict[str, int | bool | None]:
+        with self._connect() as connection:
+            linked = connection.execute(
+                "SELECT 1 FROM garmin_devices WHERE user_id = ?", (user_id,)
+            ).fetchone()
+            last = connection.execute(
+                "SELECT MAX(occurred_at) FROM garmin_markers WHERE user_id = ?", (user_id,)
+            ).fetchone()[0]
+            return {"linked": bool(linked), "last_mark": last}
+
+    def record_garmin_marker(self, token_hash: str, occurred_at: int, received_at: int) -> bool:
+        # Manual laps have second precision. Replays, even across re-pairing, are one mark.
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                """SELECT u.id FROM garmin_devices d JOIN users u ON d.user_id = u.id
+                   WHERE d.token_hash = ? AND u.active = 1""",
+                (_token_hash(token_hash),),
+            ).fetchone()
+            if row is None:
+                return False
+            connection.execute(
+                """INSERT INTO garmin_markers (user_id, occurred_at, received_at)
+                   VALUES (?, ?, ?) ON CONFLICT (user_id, occurred_at) DO NOTHING""",
+                (row["id"], occurred_at, received_at),
+            )
+            return True
+
+    def garmin_marker_times(self, user_id: str, start: float, end: float) -> list[int]:
+        with self._connect() as connection:
+            rows = connection.execute(
+                """SELECT occurred_at FROM garmin_markers
+                   WHERE user_id = ? AND occurred_at >= ? AND occurred_at < ?
+                   ORDER BY occurred_at""",
+                (user_id, start, end),
+            )
+            return [row["occurred_at"] for row in rows]
+
     def phone_session(
         self,
         public_key: bytes,
@@ -1051,6 +1185,7 @@ class Database:
         *,
         user_id: str | None = None,
         drive_archive_binding: str | None = None,
+        review_first: bool = False,
     ) -> UploadRecord:
         timestamp = _now()
         with self._lock, self._connect() as connection:
@@ -1058,8 +1193,8 @@ class Database:
                 """
                 INSERT INTO uploads
                     (id, filename, size, offset, content_type, status, path, user_id,
-                     created_at, updated_at)
-                VALUES (?, ?, ?, 0, ?, 'uploading', ?, ?, ?, ?)
+                     created_at, updated_at, review_first)
+                VALUES (?, ?, ?, 0, ?, 'uploading', ?, ?, ?, ?, ?)
                 """,
                 (
                     upload_id,
@@ -1070,6 +1205,7 @@ class Database:
                     user_id,
                     timestamp,
                     timestamp,
+                    review_first,
                 ),
             )
             if drive_archive_binding:
@@ -1130,7 +1266,7 @@ class Database:
                 raise StateConflict("The selected workspace owner is no longer active")
             if drive_import_id is not None:
                 import_row = connection.execute(
-                    "SELECT user_id FROM drive_imports WHERE id = ?",
+                    "SELECT user_id, review_first FROM drive_imports WHERE id = ?",
                     (drive_import_id,),
                 ).fetchone()
                 if import_row is None:
@@ -1144,8 +1280,8 @@ class Database:
                 """
                 INSERT INTO uploads
                     (id, filename, size, offset, content_type, status, path, job_id,
-                     user_id, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     user_id, created_at, updated_at, review_first)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     upload_id,
@@ -1159,6 +1295,7 @@ class Database:
                     user_id,
                     timestamp,
                     timestamp,
+                    import_row["review_first"] if drive_import_id is not None else False,
                 ),
             )
             connection.execute(
@@ -1205,6 +1342,7 @@ class Database:
         resource_key: str | None,
         *,
         user_id: str | None = None,
+        review_first: bool = False,
     ) -> DriveImportRecord:
         timestamp = _now()
         with self._lock, self._connect() as connection:
@@ -1223,10 +1361,11 @@ class Database:
                 connection.execute(
                     """
                     INSERT INTO drive_imports
-                        (id, file_id, resource_key, status, user_id, created_at, updated_at)
-                    VALUES (?, ?, ?, 'queued', ?, ?, ?)
+                        (id, file_id, resource_key, status, user_id, created_at,
+                         updated_at, review_first)
+                    VALUES (?, ?, ?, 'queued', ?, ?, ?, ?)
                     """,
-                    (import_id, file_id, resource_key, user_id, timestamp, timestamp),
+                    (import_id, file_id, resource_key, user_id, timestamp, timestamp, review_first),
                 )
             else:
                 import_id = record.id
@@ -1234,12 +1373,13 @@ class Database:
                     """
                     UPDATE drive_imports
                     SET resource_key = COALESCE(?, resource_key),
+                        review_first = MAX(review_first, ?),
                         status = CASE WHEN status = 'failed' THEN 'queued' ELSE status END,
                         error = CASE WHEN status = 'failed' THEN NULL ELSE error END,
                         updated_at = ?
                     WHERE id = ?
                     """,
-                    (resource_key, timestamp, import_id),
+                    (resource_key, review_first, timestamp, import_id),
                 )
             updated = connection.execute(
                 "SELECT * FROM drive_imports WHERE id = ?", (import_id,)
@@ -1775,6 +1915,66 @@ class Database:
             failed_count=int(job_row["failed_count"]),
         )
 
+    def cut_review(self, job_id: str, generation: str) -> dict[str, Any] | None:
+        with self._connect() as connection:
+            row = connection.execute(
+                "SELECT sheet_json FROM cut_reviews WHERE job_id = ? AND generation = ?",
+                (job_id, generation),
+            ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def save_cut_review(
+        self, job: JobRecord, sheet: dict[str, Any], *, render: bool = False
+    ) -> None:
+        """Commit one edit or freeze precisely the reviewed revision for the existing worker."""
+        timestamp = _now()
+        with self._lock, self._connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            current = self._job(connection.execute(
+                "SELECT * FROM jobs WHERE id = ?", (job.id,)
+            ).fetchone())
+            if current != job or not (
+                job.status == "completed" or (job.status == "failed" and job.cut_plan)
+            ):
+                raise StateConflict("Analysis changed")
+            version = connection.execute(
+                "SELECT revision FROM cut_reviews WHERE job_id = ? AND generation = ?",
+                (job.id, sheet["generation"]),
+            ).fetchone()
+            if sheet["revision"] != (version[0] if version else 0):
+                raise StateConflict("Review changed")
+            if render:
+                connection.execute(
+                    """UPDATE jobs SET status = 'queued', stage = 'queued', progress = 0,
+                        error = NULL, cut_plan_json = ?, updated_at = ? WHERE id = ?""",
+                    (json.dumps(sheet, ensure_ascii=False), timestamp, job.id),
+                )
+                connection.execute(
+                    "UPDATE uploads SET status = 'queued', updated_at = ? WHERE job_id = ?",
+                    (timestamp, job.id),
+                )
+            else:
+                sheet["revision"] += 1
+                sheet["updated_at"] = timestamp
+                connection.execute(
+                    """INSERT INTO cut_reviews VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT(job_id, generation) DO UPDATE SET
+                        revision=excluded.revision, sheet_json=excluded.sheet_json,
+                        updated_at=excluded.updated_at""",
+                    (job.id, sheet["generation"], sheet["revision"],
+                     json.dumps(sheet, ensure_ascii=False), timestamp),
+                )
+                if job.cut_plan:
+                    connection.execute(
+                        """UPDATE jobs SET status='completed', stage='completed', progress=1,
+                           error=NULL, cut_plan_json=NULL, updated_at=? WHERE id=?""",
+                        (timestamp, job.id),
+                    )
+                    connection.execute(
+                        "UPDATE uploads SET status='completed', updated_at=? WHERE job_id=?",
+                        (timestamp, job.id),
+                    )
+
     def retry_job(
         self,
         job_id: str,
@@ -1793,6 +1993,7 @@ class Database:
             job_id,
             user_id=user_id,
             allowed_statuses={"completed", "failed"},
+            discard_plan=True,
         )
 
     def _reset_job(
@@ -1801,6 +2002,7 @@ class Database:
         *,
         user_id: str | None,
         allowed_statuses: set[str],
+        discard_plan: bool = False,
     ) -> JobRecord | None:
         timestamp = _now()
         owner_clause = "" if user_id is None else " AND u.user_id = ?"
@@ -1824,10 +2026,10 @@ class Database:
                 """
                 UPDATE jobs
                 SET status = 'queued', progress = 0, stage = 'queued', error = NULL,
-                    updated_at = ?
+                    cut_plan_json = CASE WHEN ? THEN NULL ELSE cut_plan_json END, updated_at = ?
                 WHERE id = ?
                 """,
-                (timestamp, job_id),
+                (discard_plan, timestamp, job_id),
             )
             connection.execute(
                 """
@@ -1992,7 +2194,7 @@ class Database:
                 """
                 UPDATE jobs
                 SET status = 'completed', progress = 1, stage = 'completed',
-                    result_json = ?, error = NULL, updated_at = ?
+                    result_json = ?, cut_plan_json = NULL, error = NULL, updated_at = ?
                 WHERE id = ?
                 """,
                 (json.dumps(result, ensure_ascii=False), timestamp, job_id),

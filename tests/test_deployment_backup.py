@@ -1,5 +1,6 @@
 import io
 import json
+import runpy
 import sqlite3
 import subprocess
 import sys
@@ -55,6 +56,25 @@ def test_wal_backup_and_restore_preserve_media_secrets(tmp_path, consistency):
     assert repeated.returncode != 0
 
 
+def test_inventory_checks_resumable_upload_at_confirmed_offset(tmp_path):
+    from pingpong_highlight.db import Database
+
+    inventory = runpy.run_path(str(SCRIPT))["inventory"]
+    source = tmp_path / "source"
+    database = Database(source / "state.sqlite3")
+    final = source / "sample.mp4"
+    partial = source / "sample.mp4.part"
+    database.create_upload("sample", final.name, 12, "video/mp4", final)
+    database.advance_upload("sample", 0, 3)
+    partial.write_bytes(b"abc")
+    assert inventory(source, str(source))["missing_references"] == []
+    partial.write_bytes(b"a")
+    assert inventory(source, str(source))["missing_references"] == [str(final)]
+    partial.replace(final)
+    final.write_bytes(b"abc")
+    assert inventory(source, str(source))["missing_references"] == [str(final)]
+
+
 def test_restore_refuses_path_traversal(tmp_path):
     archive = tmp_path / 'unsafe.tar'
     with tarfile.open(archive, 'w') as t:
@@ -105,7 +125,8 @@ def test_restore_accepts_current_schema_and_still_rejects_unknown_tables(tmp_pat
         if case == "current":
             assert result.returncode == 0
             tables = report["databases"]["state.sqlite3"]["tables"]
-            assert {"phone_keys", "local_batch_publications"} <= tables.keys()
+            assert {"phone_keys", "local_batch_publications", "garmin_devices",
+                    "garmin_markers", "cut_reviews"} <= tables.keys()
         else:
             assert result.returncode != 0
             assert report["incompatible_paths_or_schema"] == [

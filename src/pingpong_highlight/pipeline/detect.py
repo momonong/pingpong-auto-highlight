@@ -7,6 +7,7 @@ from math import fsum, isfinite
 import numpy as np
 
 from pingpong_highlight.config import DEFAULT_CLIP_POST_ROLL_SECONDS, DEFAULT_CLIP_PRE_ROLL_SECONDS
+from pingpong_highlight.pipeline.markers import match_laps
 from pingpong_highlight.pipeline.models import (
     AudioFeatures,
     ImpactEvent,
@@ -245,6 +246,7 @@ def _select_candidates(
     candidates: list[PointCandidate],
     config: DetectionConfig,
     motion: MotionFeatures | None = None,
+    preferred: frozenset[int] = frozenset(),
 ) -> tuple[list[PointCandidate], list[PointCandidate], float | None]:
     if not candidates:
         return [], [], None
@@ -260,13 +262,15 @@ def _select_candidates(
         "scene-filtered" if c.scene_admitted is False else "below-score-threshold"
         for c in candidates
     ]
+    passing = {
+        index
+        for index in eligible
+        if score_threshold is not None and candidates[index].score >= score_threshold
+    }
     ranked_indices = sorted(
-        (
-            index
-            for index in eligible
-            if score_threshold is not None and candidates[index].score >= score_threshold
-        ),
+        passing | preferred,
         key=lambda index: (
+            index not in preferred,
             -candidates[index].score,
             candidates[index].start,
             candidates[index].end,
@@ -303,7 +307,7 @@ def _select_candidates(
     ]
     selected_candidates = [decided_candidates[index] for index in selected_indices]
     return (
-        sorted(decided_candidates, key=lambda candidate: candidate.start),
+        decided_candidates,
         selected_candidates,
         score_threshold,
     )
@@ -316,6 +320,7 @@ def detect_points(
     config: DetectionConfig | None = None,
     *,
     rank_candidates: Callable[[list[PointCandidate]], list[PointCandidate]] | None = None,
+    marker_offsets: list[float] | None = None,
 ) -> PointDetection:
     config = config or DetectionConfig()
     raw_candidates = _audio_candidates(audio, motion, config)
@@ -323,16 +328,36 @@ def detect_points(
         raw_candidates = _motion_candidates(motion, config)
     if raw_candidates and rank_candidates is not None:
         raw_candidates = rank_candidates(raw_candidates)
+    offsets = marker_offsets or []
+    matches = match_laps(raw_candidates, offsets)
     candidates, selected_candidates, score_threshold = _select_candidates(
         duration,
         raw_candidates,
         config,
         motion,
+        preferred=frozenset(indices[0] for indices in matches if len(indices) == 1),
     )
+    marker_results = []
+    for offset, indices in zip(offsets, matches, strict=True):
+        if len(indices) == 1:
+            candidate = candidates[indices[0]]
+            marker_results.append(
+                {
+                    "offset": offset,
+                    "rally_end": round(candidate.end, 3),
+                    "status": candidate.selection,
+                    "rank": candidate.rank,
+                }
+            )
+        else:
+            marker_results.append(
+                {"offset": offset, "status": "ambiguous" if indices else "unmatched"}
+            )
     points = _pad_candidates(duration, selected_candidates, config, motion)
     return PointDetection(
-        candidates=candidates,
+        candidates=sorted(candidates, key=lambda candidate: candidate.start),
         points=points,
+        marker_results=marker_results,
         effective_score_threshold=(
             round(score_threshold, 6) if score_threshold is not None else None
         ),

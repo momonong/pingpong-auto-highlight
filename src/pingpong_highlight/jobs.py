@@ -5,8 +5,10 @@ import shutil
 import threading
 import traceback
 from concurrent.futures import Future, ThreadPoolExecutor
+from functools import partial
 
 from pingpong_highlight.config import Settings
+from pingpong_highlight.cuts import render_review
 from pingpong_highlight.db import Database, StateConflict
 from pingpong_highlight.pipeline.processor import HighlightProcessor
 
@@ -22,7 +24,7 @@ class JobManager:
     ):
         self.settings = settings
         self.database = database
-        self.processor = processor or HighlightProcessor(settings)
+        self.processor = processor
         self._executor = ThreadPoolExecutor(
             max_workers=settings.worker_count,
             thread_name_prefix="highlight-worker",
@@ -143,6 +145,10 @@ class JobManager:
     def _finished(self, job_id: str, _future: Future[None]) -> None:
         with self._lock:
             self._active.discard(job_id)
+        # A user may submit a cut just after analysis commits, before this callback.
+        job = self.database.get_job(job_id)
+        if job and job.status == "queued":
+            self.enqueue(job_id)
 
     def _run(self, job_id: str) -> None:
         if not self.database.claim_job(job_id):
@@ -160,12 +166,24 @@ class JobManager:
         previous_dir = self.settings.work_dir / f".{job_id}.previous"
         try:
             self._clear_staging(job_id)
-            result = self.processor.run(
-                upload.path,
-                staging_dir,
-                progress=lambda value, stage: self.database.update_job(job_id, value, stage),
-                source_name=upload.filename,
+            # Scope each lookup to the original uploader, including admin reprocessing.
+            processor = self.processor or HighlightProcessor(
+                self.settings,
+                marker_lookup=partial(self.database.garmin_marker_times, upload.user_id)
+                if upload.user_id
+                else None,
             )
+            report = partial(self.database.update_job, job_id)
+            if job.cut_plan:
+                result = render_review(job, upload.path, staging_dir, output_dir, report)
+            else:
+                result = processor.run(
+                    upload.path,
+                    staging_dir,
+                    progress=report,
+                    source_name=upload.filename,
+                    **({"review_first": True} if upload.review_first else {}),
+                )
             if previous_dir.exists():
                 shutil.rmtree(previous_dir)
             had_previous = output_dir.exists()

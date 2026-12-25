@@ -282,6 +282,7 @@ function sessionIsCurrent(generation, userId = currentUser?.id) {
 
 function resetUserState(nextUser = null) {
   document.querySelector("#phoneDialog")?.close();
+  document.querySelector("#cutEditor")?.close();
   resetWorkspace();
   authGeneration += 1;
   requestController.abort();
@@ -376,6 +377,10 @@ function resetUserState(nextUser = null) {
   elements.createUserMessage.hidden = true;
   elements.quickGuide.open = false;
   elements.accountSecurity.open = false;
+  document.querySelector("#watchForm").reset();
+  document.querySelector("#unlinkWatch").hidden = true;
+  document.querySelector("#watchError").hidden = true;
+  document.querySelector("#watchStatus").hidden = true;
   elements.changePasswordForm.reset();
   elements.changePasswordSubmit.disabled = false;
   elements.changePasswordMessage.hidden = true;

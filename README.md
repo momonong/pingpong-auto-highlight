@@ -1,18 +1,27 @@
 # HighlightCraft
 
-[Android 手機版](android/README.md) 可從相簿分享球賽原片、追蹤工作區的 Google Drive 歸檔和剪輯、播放成品。從「比賽精華」可逐球試看，勾選單球或整場精華，以 MP4 分享給球友。摺疊手機展開後可並排查看影片清單和詳情，首頁或設定可檢查應用程式更新。
+[Android 手機版](android/README.md) 可從相簿分享球賽原片、追蹤工作區的 Google Drive 歸檔和剪輯、播放成品。從「比賽精華」可逐球試看，勾選單球或整場精華，以 MP4 分享給球友。摺疊手機展開後可並排查看影片清單和詳情。在「設定」可檢查應用程式更新。
 
-**桌面工作區與 Android 0.6.2** 使用同一個帳號。手機支援[指紋登入](android/README.md#用指紋登入)，由 Studio 1.9.0 管理裝置綁定。可以從 Pixel 相簿分享，或在桌面批次選取比賽錄影。「我的影片」以拍攝日期與時間辨認錄影，有畫面可用時會在右側顯示縮圖。沒有拍攝日期的舊片沿用原標題。手機和網頁都會顯示已送出資料量、平均速度及工作區已確認的進度。中斷後重新選取同一檔案，會從工作區確認的位置續傳。上傳完成後，工作區會開始剪輯。已連接 Google Drive 的擁有者也會收到獨立的原片歸檔狀態。只有核對雲端檔案後才會顯示已歸檔，固定位置為「我的雲端硬碟 → HighlightCraft → 原始影片」。在 Pixel 勾選同一場的好球，就能按比賽順序合成一支 MP4，分享給球友或儲存到手機。桌面版可播放、下載精華，或逐回合複核標記。[開啟桌面工作區](https://momonong.me/pingpong/) · [設定私人 Drive 歸檔](docs/drive-original-archive.md)
+**桌面工作區與 Android 0.7.0** 使用同一個帳號。手機支援[指紋登入](android/README.md#用指紋登入)，由 Studio 管理裝置綁定。可以從 Pixel 相簿分享，或在桌面批次選取比賽錄影。「我的影片」以拍攝日期與時間辨認錄影，有畫面可用時會在右側顯示縮圖。沒有拍攝日期的舊片沿用原標題。手機和網頁都會顯示已送出資料量、平均速度及工作區已確認的進度。中斷後重新選取同一檔案，會從工作區確認的位置續傳。上傳完成後，工作區會開始分析。已連接 Google Drive 的擁有者也會收到獨立的原片歸檔狀態。只有核對雲端檔案後才會顯示已歸檔，固定位置為「我的雲端硬碟 → HighlightCraft → 原始影片」。在 Pixel 勾選同一場的好球，就能按比賽順序合成一支 MP4，分享給球友或儲存到手機。桌面版可播放、下載精華，或逐回合複核標記。[開啟桌面工作區](https://momonong.me/pingpong/) · [設定私人 Drive 歸檔](docs/drive-original-archive.md)
 
 桌面「實驗回看」可播放原速精華，並對照入選、淘汰、漏抓與歷史高分的剪點及評分。登入實驗擁有者帳號後可見該批實片與訓練資料進度。[開啟實驗回看](https://momonong.me/pingpong/experiment)
 
-Git/source 研究材料版本為 **1.9.0**。沿用 1.4.2 收錄的[E0 研究材料入口](docs/research/2026-10-27-e0-materials/README.md)。內容提供去識別的 E0 研究模板：抽樣規格、盲化空表、匯入契約、controller／tool／budget／MCP 契約與三條明標為 synthetic 的走讀。本次 E0 的原片、人工 labels、來源對照與執行 receipts 留在本機，不隨 Git 公開；空表與合成走讀不代表已完成模型執行或選球品質驗證。
+Git/source 研究材料版本為 **1.11.0**。沿用 1.4.2 收錄的[E0 研究材料入口](docs/research/2026-10-27-e0-materials/README.md)。內容提供去識別的 E0 研究模板：抽樣規格、盲化空表、匯入契約、controller／tool／budget／MCP 契約與三條明標為 synthetic 的走讀。本次 E0 的原片、人工 labels、來源對照與執行 receipts 留在本機，不隨 Git 公開；空表與合成走讀不代表已完成模型執行或選球品質驗證。
 
 固定回合剪輯與已接受決策的套用流程見[剪輯實驗](docs/rally-edit-experiment.md)。提供單播放器試看、獨立回饋保存、固定素材比較與可重跑的合輯預覽；不修改精彩排名。
 
-把一段完整桌球錄影，自動剪成「以得分為單位」的精彩集錦。
+## 先挑球，再輸出精華（Android 0.7.0、Studio 1.11.0）
 
-手機只負責錄影與提供影片；可以直接續傳，也可以先放上 Google Drive 再貼公開連結。電腦在本地完成下載、影片解碼、逐分切點、精彩度排序與 Reel 剪接。匯入後的原片副本與成品持久儲存在這台電腦；使用 ngrok 或 Cloudflare Tunnel 時，網頁流量會經過該入口服務，而 Drive 原片由電腦直接向 Google 下載。
+新版手機與網頁送出的比賽會先停在「待挑球」。打開比賽便能看到這場的全部候選，包含模型沒選入的片段與 Garmin 標記。以前已剪好的比賽只要仍有原片與候選資料，也能回頭重挑。
+
+1. 在手機「比賽精華」或網頁「挑球與調整剪點」開啟一場比賽。可先篩選推薦與手錶標記，再看待決定的球。
+2. 試播、半速或循環看球，核對模型偵測的區間。用「調整剪點」分別改起點和終點，每次調整 0.1 或 1 秒，也可拖到要的位置直接設定。若漏掉整球，用「補一球」輸入原片時間，例如 40:21。
+3. 標成「保留」或「不選」。直接跳過的片段仍是「待決定」。換球會儲存剪點，調整後也可以明確按「儲存剪點」。手機與網頁共用這場的草稿。
+4. 按「輸出精華」確認球數與片長，工作區才從原片依時間剪出保留的球。重剪會更新上次手動成品，舊版自動精華保留在網頁。網頁的「下載偏好紀錄」提供 JSON，含全部候選、初始剪點、修改結果與選擇，供後續蒸餾。匯出不會啟動訓練。
+
+## 影片處理
+
+手機可以直接續傳，也可以先放上 Google Drive 再貼公開連結。電腦在本地完成下載、影片解碼、逐分切點、精彩度排序與 Reel 剪接。匯入後的原片副本與成品持久儲存在這台電腦；使用 ngrok 或 Cloudflare Tunnel 時，網頁流量會經過該入口服務，而 Drive 原片由電腦直接向 Google 下載。
 
 系統以帳號辨識影片擁有者：一般使用者只操作自己的上傳、處理紀錄、原片與成品；管理員可建立／停用試用帳號，並從管理檢視查找所有使用者的影片與結果。網址本身不再承載共用存取 token；每位試用者應使用自己的帳號登入，避免無法追溯影片來源。
 
@@ -312,7 +321,7 @@ docker compose -f compose.yaml -f compose.deploy.yaml up -d --wait
 
 ## 在 4090／其他 NVIDIA 電腦使用已發佈 image
 
-本節保留歷史 image 參照 `docker.io/momonong/pingpong-auto-highlight:1.4.0`，包含個人帳號、資料歸屬、Google Drive 匯入與中英介面。`compose.release.yaml` 是 pull-only 設定，預設 image 仍為 1.4.0；source 研究材料版本與 image 版本分開。本輪未 build/push 新 Docker image，未查核 registry 現況，不能假定 `1.9.0` image 可 pull。部署時以發佈流程驗證的 `data/published-image.txt` digest 為準，並另核 registry 中的實際可用版本。RTX 5090 Laptop 與 RTX 4090 Desktop 都使用同一個 `linux/amd64` image；image 不包含 NVIDIA driver，啟動時由主機的 NVIDIA Container Toolkit 提供 NVDEC／NVENC 所需元件，因此不要建立 `5090` 或 `4090` 專用 tag。
+本節保留歷史 image 參照 `docker.io/momonong/pingpong-auto-highlight:1.4.0`，包含個人帳號、資料歸屬、Google Drive 匯入與中英介面。`compose.release.yaml` 是 pull-only 設定，預設 image 仍為 1.4.0；source 研究材料版本與 image 版本分開。本輪未 build/push 新 Docker image，未查核 registry 現況，不能假定 `1.11.0` image 可 pull。部署時以發佈流程驗證的 `data/published-image.txt` digest 為準，並另核 registry 中的實際可用版本。RTX 5090 Laptop 與 RTX 4090 Desktop 都使用同一個 `linux/amd64` image；image 不包含 NVIDIA driver，啟動時由主機的 NVIDIA Container Toolkit 提供 NVDEC／NVENC 所需元件，因此不要建立 `5090` 或 `4090` 專用 tag。
 
 逐球素材庫、跨影片集錦與 pCloud 封存目前保存在 `codex/preserve-local-20260907` 分支，未包含在 1.4.0。曾使用該開發分支的資料目錄，請先依部署手冊的相容性說明處理；首次試用 1.4.0 建議使用獨立資料目錄。
 

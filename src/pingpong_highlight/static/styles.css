@@ -323,6 +323,14 @@ details[open] > summary .guide-toggle::after { content: " −"; }
 .change-password-form { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; padding: 16px; border-top: 1px solid var(--line); }
 .change-password-form button { justify-self: start; }
 .change-password-form .admin-message { grid-column: 1 / -1; }
+.watch-form { display: grid; gap: 10px; padding: 16px; border-top: 1px solid var(--line); }
+.watch-form label { font-weight: 700; }
+.watch-form p { font-size: 14px; color: var(--muted); line-height: 1.5; }
+.watch-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+#watchCode { width: 11em; font-variant-numeric: tabular-nums; letter-spacing: .12em; }
+#watchStatus { color: var(--good); }
+#watchError, #unlinkWatch { color: var(--error); }
+.watch-summary { font-size: 14px; color: var(--good); overflow-wrap: anywhere; }
 #appFooter:empty { display: none; }
 
 .admin-grid, .storage-summary { display: grid; gap: 12px; margin-top: 16px; }
@@ -552,3 +560,103 @@ kbd { padding: 2px 3px; border: 1px solid var(--line); border-radius: 4px; backg
 .recording-group + .recording-group { margin-top: 10px; }
 .candidate-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .candidate-actions > a { display: inline-flex; align-items: center; }
+
+/* Candidate review stays independent of job polling and the original media controls. */
+.cut-launch { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 16px; grid-column: 1 / -1; }
+.cut-launch a { font-size: 13px; color: var(--good); padding-block: 10px; }
+.cut-launch button, #cutEditor .cut-primary { background: var(--ink); color: white; border-color: var(--ink); }
+.cut-launch button:hover:not(:disabled), #cutEditor .cut-primary:hover:not(:disabled) { background: var(--good); }
+body:has(#cutEditor[open]) { overflow: hidden; }
+#cutEditor {
+  color: var(--ink); padding: 0; background: var(--surface); border: 0; border-radius: 16px;
+  width: min(1200px, 96vw); height: min(900px, 94dvh); max-height: none; max-width: none;
+  font-variant-numeric: tabular-nums; overscroll-behavior: contain;
+}
+#cutEditor[open] { display: flex; flex-direction: column; }
+#cutEditor::backdrop { background: #061711ad; }
+#cutEditor header, .cut-filters, .cut-transport, .cut-edge, .cut-seek, .cut-details, .cut-error,
+.cut-decisions, .cut-reset { display: flex; gap: 8px; align-items: center; }
+#cutEditor header { border-bottom: 1px solid var(--line); padding: 14px 20px; gap: 16px; }
+#cutEditor header > div:first-child { flex: 1; min-width: 0; }
+#cutEditor header [data-title] { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#cutEditor h2 { font-size: 19px; font-weight: 700; }
+#cutEditor small { display: block; color: var(--muted); font-size: 13px; margin-top: 3px; line-height: 1.4; }
+#cutEditor button { min-height: 44px; min-width: 44px; touch-action: manipulation; }
+#cutEditor [data-action=close] { font-size: 24px; line-height: 1; font-weight: 400; padding: 0; }
+.cut-error { justify-content: space-between; background: var(--error-bg); color: var(--error); padding: 4px 16px; }
+.cut-body { min-height: 0; flex: 1; display: grid; grid-template-columns: minmax(285px, 29%) minmax(0, 1fr); }
+#cutEditor aside { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+.cut-filters, #cutEditor form { padding: 12px; border-bottom: 1px solid var(--line); }
+.cut-filters select, #cutEditor input[type=text] {
+  min-width: 0; flex: 1; min-height: 44px; font: inherit; border: 1px solid var(--control);
+  border-radius: 8px; background: var(--surface); color: var(--ink); padding: 8px;
+}
+#cutEditor form { display: flex; gap: 8px; align-items: end; background: var(--soft); }
+#cutEditor form label { flex: 1; min-width: 0; font-size: 13px; }
+#cutEditor form input { display: block; width: 100%; margin-top: 4px; }
+.cut-list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 6px; }
+.cut-list button { width: 100%; display: flex; gap: 6px; justify-content: space-between; align-items: center;
+  padding: 13px 11px; border-color: transparent; text-align: start; font-size: 14px; font-weight: 500; }
+.cut-list button + button { margin-top: 3px; }
+.cut-list button > span + span { text-align: end; }
+.cut-list button[aria-current=true] { background: var(--soft); box-shadow: inset 4px 0 var(--good); }
+.cut-list [data-choice=keep] span:last-of-type small { color: var(--good); font-weight: 750; }
+.cut-stage { overflow: auto; min-height: 0; padding: 18px 24px; }
+.cut-screen { position: relative; background: #0c1614; color: white; border-radius: 10px;
+  height: min(45dvh, 450px); min-height: 165px; overflow: hidden; }
+.cut-screen video { display: block; width: 100%; height: 100%; object-fit: contain; cursor: pointer; }
+.cut-screen [data-loading] { position: absolute; top: 46%; inset-inline: 10px; text-align: center; }
+.cut-screen [data-action=retry] { position: absolute; top: 60%; left: 50%; transform: translateX(-50%); }
+.cut-tools { margin: 0 auto; max-width: 810px; }
+.cut-seek { gap: 14px; font-size: 13px; font-weight: 600; }
+.cut-seek input { padding: 0; height: 44px; accent-color: var(--good); min-width: 0; flex: 1; cursor: pointer; }
+.cut-transport, .cut-decisions { justify-content: center; }
+.cut-transport button, .cut-reset button { border-color: transparent; background: var(--ground); }
+.cut-transport [aria-pressed=true], .cut-details [aria-expanded=true] { background: var(--soft); color: var(--good); border-color: var(--good); }
+.cut-details { justify-content: space-between; margin: 12px 0; padding-top: 12px; border-top: 1px solid var(--line); }
+.cut-details button { flex: none; }
+.cut-trim { padding: 12px; background: var(--ground); border-radius: 12px; margin-bottom: 12px; }
+.cut-edge { flex-wrap: wrap; margin-bottom: 8px; }
+.cut-edge strong { font-size: 14px; margin-inline-end: auto; }
+.cut-edge div { display: flex; gap: 8px; }
+.cut-edge button { font-size: 14px; padding: 6px 12px; }
+.cut-edge button[data-step] { min-width: 60px; }
+.cut-reset { justify-content: end; }
+.cut-reset button[data-action=save] { background: var(--soft); color: var(--good); }
+.cut-decisions button { flex: 1; }
+.cut-decisions [data-action=keep] { flex: 1.5; }
+#cutEditor [data-action=pending] { display: block; margin: 8px auto 0; color: var(--muted); border-color: transparent; }
+@media(max-width: 770px), (max-height: 540px) {
+  #cutEditor { width: 100%; height: 100dvh; border-radius: 0; padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+  #cutEditor header { flex-wrap: wrap; gap: 6px; padding: 8px 10px; }
+  #cutEditor h2 { font-size: 15px; }
+  #cutEditor header [data-title] { display: none; }
+  #cutEditor header > div:nth-child(2) { font-size: 12px; }
+  #cutEditor header [data-saved] { max-width: 118px; font-size: 11px; }
+  #cutEditor header > div:first-child { min-width: 64px; }
+  #cutEditor button { padding: 6px 8px; font-size: 14px; }
+  .cut-stage { padding: 10px; }
+  .cut-transport { gap: 6px; }
+  .cut-transport button { flex: 1; }
+  .cut-edge strong { min-width: 44%; }
+  .cut-edge div { order: 1; width: 100%; }
+  .cut-edge div button { flex: 1; }
+  .cut-screen { height: clamp(160px, 52vw, 38dvh); }
+}
+@media(min-width: 701px) {
+  .cut-stage { display: flex; flex-direction: column; }
+  .cut-screen { flex: 1 1 auto; min-height: clamp(170px, 25dvh, 275px); }
+  .cut-tools { flex: none; width: 100%; }
+  .cut-decisions { position: sticky; bottom: -18px; padding-block: 6px; background: var(--surface); }
+}
+@media(max-width: 700px) {
+  .cut-body { display: flex; flex-direction: column; overflow-y: auto; }
+  #cutEditor aside { min-height: 245px; flex: 1 0 245px; border-right: none; border-top: 1px solid var(--line); }
+  .cut-stage { order: -1; overflow: visible; flex: none; }
+  .cut-filters { padding: 8px 12px; }
+  .cut-details { margin: 8px 0; padding-top: 8px; }
+  .cut-screen { position: sticky; top: 0; z-index: 1; }
+  .cut-list button { min-height: 62px; }
+  .cut-decisions { position: sticky; bottom: 0; padding-block: 6px; background: var(--surface); }
+  .cut-decisions button { min-width: 0; }
+}

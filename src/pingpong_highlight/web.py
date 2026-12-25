@@ -33,6 +33,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import ClientDisconnect
 from starlette.types import Receive, Scope, Send
 
+from pingpong_highlight import cuts
 from pingpong_highlight.auth import (
     generate_session_token,
     hash_password,
@@ -355,6 +356,7 @@ def _discard_stale_selected_reels(work_dir: Path) -> None:
 
 
 class DriveImportRequest(BaseModel):
+    review_first: bool = False
     url: str = Field(min_length=1, max_length=2048)
 
 
@@ -376,6 +378,24 @@ class PhoneApproval(BaseModel):
 class PhoneProof(BaseModel):
     challenge: str = Field(pattern=r"^[0-9a-f]{64}$")
     signature: str = Field(min_length=1, max_length=128)
+
+
+class GarminApproval(BaseModel):
+    user_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    code: str = Field(pattern=r"^[0-9]{8}$")
+
+
+class ManualLap(BaseModel, extra="forbid"):
+    occurred_at: int = Field(strict=True, ge=1_735_689_600, le=2_147_483_647)
+
+
+def _watch_token_hash(request: Request) -> str:
+    match = re.fullmatch(
+        r"Bearer (hcw_[A-Za-z0-9_-]{43})", request.headers.get("Authorization", "")
+    )
+    if not match:
+        raise HTTPException(401, "Watch authorization required")
+    return hash_session_token(match[1])
 
 
 class CreateUserRequest(BaseModel):
@@ -551,6 +571,8 @@ def _job_payload(
         "updated_at": record.updated_at,
         **display,
     }
+    if cuts.available(record):
+        payload["candidate_count"] = len(result["candidates"])
     if upload is not None:
         payload["filename"] = upload.filename
         payload["source_name"] = upload.filename
@@ -756,6 +778,8 @@ def create_app(
     static_dir = Path(__file__).parent / "static"
     login_rate_limiter = LoginRateLimiter()
     phone_rate_limiter = LoginRateLimiter(attempt_limit=24)
+    watch_pair_limit = LoginRateLimiter(attempt_limit=12, window_seconds=300)
+    watch_sync_limit = LoginRateLimiter(attempt_limit=120, window_seconds=60)
     phones = PhoneChallenges()
     login_hash_limiter = anyio.CapacityLimiter(2)
     login_pending_slots = threading.BoundedSemaphore(4)
@@ -797,7 +821,7 @@ def create_app(
 
     app = FastAPI(
         title="Ping-Pong Auto Highlight",
-        version="1.9.0",
+        version="1.11.0",
         lifespan=lifespan,
         root_path=settings.root_path,
         docs_url=None,
@@ -982,8 +1006,73 @@ def create_app(
     def account_session(request: Request) -> str:
         session_id = getattr(request.state, "auth_session_id", None)
         if not session_id:
-            raise HTTPException(401, "Sign in to manage phones")
+            raise HTTPException(401, "Sign in to manage linked devices")
         return session_id
+
+    def watch_limit(request: Request, limiter: LoginRateLimiter) -> None:
+        address = _login_client_address(request, proxy_provider=settings.trusted_proxy_provider)
+        retry = limiter.consume(address)
+        if retry:
+            raise HTTPException(429, "Try again later", headers={"Retry-After": str(retry)})
+
+    @app.post("/api/garmin/pair")
+    async def start_watch(request: Request) -> dict[str, str]:
+        watch_limit(request, watch_pair_limit)
+        token = "hcw_" + generate_session_token()
+        try:
+            code = database.start_garmin_pairing(hash_session_token(token), int(time.time()))
+        except OverflowError as exc:
+            raise HTTPException(429, "Try again later") from exc
+        return {"code": code, "token": token}
+
+    @app.get("/api/garmin/status")
+    async def poll_watch(request: Request) -> dict[str, str]:
+        watch_limit(request, watch_sync_limit)
+        try:
+            owner = database.garmin_owner(_watch_token_hash(request), int(time.time()))
+        except StateConflict as exc:
+            raise HTTPException(401, "Watch link expired") from exc
+        if owner is None:
+            return {"state": "pending"}
+        # Only an opaque account tag, so unsent marks cannot move to another account.
+        tag = hashlib.sha256(f"garmin:{owner}".encode()).hexdigest()[:32]
+        return {"state": "linked", "scope": tag}
+
+    @app.post("/api/garmin/approve", status_code=204)
+    async def approve_watch(
+        payload: GarminApproval, request: Request, user: AuthenticatedUser
+    ) -> Response:
+        session_id = account_session(request)
+        if request.headers.get("X-HighlightCraft-Watch") != "approve" or user.id != payload.user_id:
+            raise HTTPException(403, "Account confirmation required")
+        watch_limit(request, watch_pair_limit)
+        if not database.approve_garmin(user.id, session_id, payload.code, int(time.time())):
+            raise HTTPException(410, "Invalid or expired watch code")
+        return Response(status_code=204)
+
+    @app.get("/api/garmin")
+    async def watch_details(request: Request, user: AuthenticatedUser) -> dict[str, Any]:
+        account_session(request)
+        return database.garmin_status(user.id)
+
+    @app.post("/api/garmin/revoke", status_code=204)
+    async def unlink_watch(request: Request, user: AuthenticatedUser) -> Response:
+        account_session(request)
+        if request.headers.get("X-HighlightCraft-Watch") != user.id:
+            raise HTTPException(403, "Account confirmation required")
+        database.unlink_garmin(user.id)
+        return Response(status_code=204)
+
+    @app.post("/api/highlights/markers")
+    async def record_marker(payload: ManualLap, request: Request) -> dict[str, int]:
+        watch_limit(request, watch_sync_limit)
+        token_hash = _watch_token_hash(request)
+        received = int(time.time())
+        if payload.occurred_at > received + 300:
+            raise HTTPException(422, "Check watch time")
+        if not database.record_garmin_marker(token_hash, payload.occurred_at, received):
+            raise HTTPException(401, "Watch authorization required")
+        return {"occurred_at": payload.occurred_at}
 
     @app.post("/api/auth/phone/start")
     async def start_phone(payload: PhoneStart, request: Request) -> dict[str, str | None]:
@@ -1300,7 +1389,9 @@ def create_app(
         payload: DriveImportRequest,
         user: AuthenticatedUser,
     ) -> dict[str, Any]:
-        return _drive_import_payload(drive_imports.submit(payload.url, user_id=user.id))
+        return _drive_import_payload(
+            drive_imports.submit(payload.url, user_id=user.id, review_first=payload.review_first)
+        )
 
     @app.post(
         "/api/drive-imports/{import_id}/retry",
@@ -1351,6 +1442,7 @@ def create_app(
             metadata.get("filetype", "application/octet-stream"),
             user_id=user.id,
             drive_archive_binding=archive_binding,
+            review_first=metadata.get("workflow") == "review",
         )
         return Response(
             status_code=201,
@@ -1829,8 +1921,9 @@ def create_app(
     async def index() -> Response:
         return html_page(static_dir / "index.html", settings.root_path)
 
-    from pingpong_highlight import experiment_review, job_review
+    from pingpong_highlight import cut_api, experiment_review, job_review
 
+    cut_api.install(app, settings, job_and_upload, selected_reel_slots)
     job_review.install(app, settings, job_and_upload)
     experiment_review.install(app, settings, static_dir)
     app.mount(
