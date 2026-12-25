@@ -65,6 +65,7 @@ internal data class StudioActions(
     },
     val exportHighlights: suspend (Film, List<String>, HighlightDestination, (String) -> Unit) -> Unit = { _, _, _, _ -> },
     val earlierJobs: () -> Unit = {},
+    val cuts: CutActions? = null,
 )
 
 @Composable internal fun StudioApp(
@@ -81,6 +82,9 @@ internal data class StudioActions(
     var settings by rememberSaveable { mutableStateOf(false) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
     var highlights by rememberSaveable { mutableStateOf(false) }
+    var editing by rememberSaveable(state.workspaceSession?.userId, state.workspaceSession?.base) {
+        mutableStateOf(false)
+    }
     var previewKey by rememberSaveable { mutableStateOf<String?>(null) }
     var previewName by rememberSaveable { mutableStateOf<String?>(null) }
     var originalRally by rememberSaveable(previewKey, previewName) { mutableStateOf(false) }
@@ -133,10 +137,10 @@ internal data class StudioActions(
         rememberHighlightExport(currentMatch, act.exportHighlights)
     }
     LaunchedEffect(state.suggestedKey) {
-        state.suggestedKey?.let { selected = it; highlights = false; settings = false; driveEditor = false; previewKey = null; act.consumedSuggestion() }
+        state.suggestedKey?.let { editing = false; selected = it; highlights = false; settings = false; driveEditor = false; previewKey = null; act.consumedSuggestion() }
     }
     LaunchedEffect(state.openSharedDrive) {
-        if (state.openSharedDrive) { highlights = false; settings = false; previewKey = null; driveEditor = true; act.openedDrive() }
+        if (state.openSharedDrive) { editing = false; highlights = false; settings = false; previewKey = null; driveEditor = true; act.openedDrive() }
     }
     LaunchedEffect(state.session) {
         if (state.session != null && returnAfterLogin) { settings = false; returnAfterLogin = false }
@@ -159,6 +163,20 @@ internal data class StudioActions(
         }
     }
     val colors = MaterialTheme.colorScheme
+    val openEditor = { previewKey = null; editing = true }
+    if (editing && selectedFilm?.candidateCount != null && state.workspaceSession != null && act.cuts != null) {
+        key(state.workspaceSession?.base, state.workspaceSession?.userId, selectedFilm.key) {
+            CutEditor(selectedFilm, act.cuts, hinge, close = { submitted ->
+                editing = false
+                if (submitted || highlights && selectedFilm.highlights.isEmpty()) selected = null
+                if (submitted) highlights = false
+            })
+        }
+        return
+    }
+    LaunchedEffect(selectedFilm?.key, selectedFilm?.candidateCount, editing) {
+        if (editing && state.initialized && !state.refreshing && selectedFilm?.candidateCount == null) editing = false
+    }
     Surface(color=colors.background, modifier=Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing)) {
             Row(Modifier.fillMaxWidth().heightIn(min=58.dp).padding(horizontal=12.dp),
@@ -174,8 +192,11 @@ internal data class StudioActions(
                             letterSpacing=(-0.7).sp, maxLines=1)
                     }
                 }
-                if (!settings) UpdateTrigger(compact = true, open = openUpdate)
-                TextButton(onClick={ if (settings) closeSettings() else settings = true }, modifier=Modifier.heightIn(min=48.dp)) {
+                TextButton(
+                    onClick = { if (settings) closeSettings() else settings = true },
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = colors.onSurface),
+                ) {
                     Glyph(if (settings) Mark.Folder else Mark.Settings, size=19.dp)
                     Spacer(Modifier.width(8.dp))
                     Text(if (settings) "影片庫" else "設定")
@@ -192,8 +213,10 @@ internal data class StudioActions(
             if (!settings) BoxWithConstraints(Modifier.fillMaxWidth()) {
                 if (currentMatch == null || maxWidth >= 620.dp) {
                     PrimaryTabRow(selectedTabIndex = if (highlights) 1 else 0) {
-                        Tab(selected = !highlights, onClick = { openLibrary(false) }, text = { Text("影片庫") })
-                        Tab(selected = highlights, onClick = { openLibrary(true) }, text = { Text("比賽精華") })
+                        Tab(selected = !highlights, onClick = { openLibrary(false) }, text = { Text("影片庫") },
+                            unselectedContentColor = colors.onSurfaceVariant)
+                        Tab(selected = highlights, onClick = { openLibrary(true) }, text = { Text("比賽精華") },
+                            unselectedContentColor = colors.onSurfaceVariant)
                     }
                 }
             }
@@ -222,7 +245,12 @@ internal data class StudioActions(
                     }
                 }
                 Box(Modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInWindow() }) {
-                    val pickRow: (String) -> Unit = { selected = it; driveEditor = false }
+                    val pickRow: (String) -> Unit = { key ->
+                        selected = key
+                        driveEditor = false
+                        val picked = state.films.firstOrNull { it.key == key }
+                        editing = highlights && picked?.candidateCount != null && picked.highlights.isEmpty()
+                    }
                     val openSettings = {
                         if (state.phoneLinked && state.session == null) act.phoneLogin()
                         else {
@@ -245,7 +273,7 @@ internal data class StudioActions(
                             }
                             selectedFilm != null -> FilmDetail(selectedFilm, state, act, openSettings,
                                 { previewName = null; previewKey = selectedFilm.key }, if (back) ({ selected = null }) else null,
-                                openHighlights = { highlights = true })
+                                openHighlights = { highlights = true }, openCandidates = openEditor)
                             else -> DestinationPane(state, openSettings, act.workspace)
                         }
                     }
@@ -253,7 +281,7 @@ internal data class StudioActions(
                     else if (currentMatch != null) {
                         val matchDetail: @Composable () -> Unit = {
                             HighlightReview(currentMatch, state, act, clearSelection,
-                                showTechnical = technical, setTechnical = { technical = it },
+                                showTechnical = technical, setTechnical = { technical = it }, openCandidates = openEditor,
                                 openLayout = { reviewLayoutOpen = true },
                                 reelPlaybackAction = !dual && !tabletop || hasReviewPlayback && video?.kind != HighlightKind.Reel,
                                 play = { clip -> previewName = clip.filename; previewKey = currentMatch.key },
@@ -371,6 +399,7 @@ internal data class StudioActions(
             }
             Spacer(Modifier.height(14.dp))
             Button(onClick=act.pick, enabled=state.initialized && state.receiving == null,
+                colors=ButtonDefaults.buttonColors(containerColor=c.primaryContainer, contentColor=c.onPrimaryContainer),
                 modifier=Modifier.fillMaxWidth().heightIn(min=52.dp)) {
                 Glyph(Mark.Folder, size=20.dp); Spacer(Modifier.width(10.dp)); Text("選取手機影片")
             }

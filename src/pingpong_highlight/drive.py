@@ -169,12 +169,15 @@ class DriveImportManager:
             if record.status == "queued":
                 self._enqueue(record.id)
 
-    def submit(self, url: str, *, user_id: str | None = None) -> DriveImportRecord:
+    def submit(
+        self, url: str, *, user_id: str | None = None, review_first: bool = False
+    ) -> DriveImportRecord:
         link = parse_drive_link(url)
         record = self.database.create_or_requeue_drive_import(
             link.file_id,
             link.resource_key,
             user_id=user_id,
+            review_first=review_first,
         )
         if record.status == "queued":
             self._enqueue(record.id)

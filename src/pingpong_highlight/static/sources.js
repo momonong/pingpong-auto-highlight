@@ -199,7 +199,7 @@ async function submitDriveLink(event) {
     await apiFetch("/api/drive-imports", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ url }),
+      body: JSON.stringify({ url, review_first: true }),
     });
     if (!sessionIsCurrent(generation, userId)) return;
     elements.driveUrl.value = "";

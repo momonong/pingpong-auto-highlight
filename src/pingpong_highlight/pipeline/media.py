@@ -127,6 +127,7 @@ def probe_media(path: Path) -> MediaInfo:
         rotation=rotation,
         video_profile=str(video.get("profile")) if video.get("profile") else None,
         pixel_format=str(video.get("pix_fmt")) if video.get("pix_fmt") else None,
+        creation_time=payload.get("format", {}).get("tags", {}).get("creation_time"),
     )
 
 
@@ -700,6 +701,30 @@ async def _run_selected_reel_command(command: list[str]) -> subprocess.Completed
         creationflags=flags,
         startupinfo=startupinfo,
     )
+
+
+async def render_cut_preview(source: Path, target: Path, start_ms: int, end_ms: int) -> None:
+    """Low-bandwidth, seekable editing handles. Always render the final from the source."""
+    gpu = await anyio.to_thread.run_sync(has_nvenc)
+    decode = gpu and await anyio.to_thread.run_sync(has_nvdec)
+    for encoder in (["h264_nvenc", "libx264"] if gpu else ["libx264"]):
+        command = _clip_command(
+            source, target, start_ms / 1000, end_ms / 1000, encoder=encoder,
+            width=960, height=540, use_nvdec=encoder == "h264_nvenc" and decode,
+        )
+        command[1:1] = ["-threads", "1", "-filter_threads", "1"]
+        command[command.index("-vf") + 1] = (
+            "settb=AVTB,setpts=PTS-STARTPTS,fps=30,"
+            "scale=w='min(iw,960)':h='min(ih,960)':force_original_aspect_ratio=decrease:"
+            "force_divisible_by=2:out_range=tv,format=yuv420p"
+        )
+        command[command.index("-g") + 1] = "15"
+        command[-1:-1] = ["-threads:v", "1", "-maxrate", "2600k", "-bufsize", "5200k",
+                          "-b:v", "1800k", "-map_metadata", "-1"]
+        result = await _run_selected_reel_command(command)
+        if result.returncode == 0 and target.is_file() and target.stat().st_size:
+            return
+    raise MediaError("Could not encode candidate preview")
 
 
 async def _probe_selected_clip(path: Path) -> _SelectedClip:

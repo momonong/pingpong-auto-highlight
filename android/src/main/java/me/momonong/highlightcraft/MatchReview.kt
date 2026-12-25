@@ -24,6 +24,7 @@ internal fun HighlightReview(
     showTechnical: Boolean, setTechnical: (Boolean) -> Unit, openLayout: () -> Unit, reelPlaybackAction: Boolean,
     play: (HighlightVideo) -> Unit, chosen: List<String>, choose: (List<String>) -> Unit,
     export: HighlightExportAction, spacing: Dp, playing: HighlightVideo?, pointCardsFirst: Boolean,
+    openCandidates: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = spacing), verticalAlignment = Alignment.CenterVertically) {
@@ -34,6 +35,9 @@ internal fun HighlightReview(
                 Text(film.title, Modifier.semantics { heading() },
                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Subtext(recordingDateLabel(film.recordingDate))
+            }
+            if (film.candidateCount != null && act.cuts != null) {
+                TextButton(onClick = openCandidates) { Text("挑球剪輯") }
             }
             IconButton(onClick = openLayout, modifier = Modifier.semantics { contentDescription = "版面設定" }) {
                 Glyph(Mark.Settings)

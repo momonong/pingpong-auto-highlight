@@ -118,8 +118,12 @@ function renderCandidateReview(result, jobId) {
     const sourceRange = cut !== t("candidate.unknown");
     const rallyRange = rally !== t("candidate.unknown");
     const url = file?.url || ((sourceRange || rallyRange) ? `/api/jobs/${encodeURIComponent(jobId)}/source` : null);
+    const label = t(candidate ? "candidate.entry" : "result.pointDownload", { number });
+    const marked = !candidate && result.garmin?.markers?.some(
+      mark => mark.status === "selected" && mark.rank === point.rank
+    );
     return {
-      label: t(candidate ? "candidate.entry" : "result.pointDownload", { number }),
+      label: marked ? t("watch.rally", { label }) : label,
       cut, rally, padding: t("candidate.paddingValues", params),
       url: url ? fileAccessUrl(url) : "",
       download: file?.url ? fileAccessUrl(file.url, { download: true }) : "",
@@ -522,6 +526,16 @@ function recordingGroupLabel(day) {
   return t("recording.date", { date: value });
 }
 
+function watchSummary(garmin) {
+  if (!garmin) return "";
+  if (garmin.clock_conflict) return t("watch.conflict");
+  const marks = garmin.markers || [];
+  const pending = marks.filter(mark => mark.status !== "selected");
+  const selected = t("watch.selected", { selected: marks.length - pending.length, total: marks.length });
+  const times = pending.map(mark => formatDuration(mark.offset)).join(", ");
+  return times ? selected + " · " + t("watch.review", { times }) : selected;
+}
+
 function renderJob(job, { admin = false } = {}) {
   const jobId = String(job.id);
   const result = job.result;
@@ -539,7 +553,10 @@ function renderJob(job, { admin = false } = {}) {
   const caption = job.recording_date && job.recording_time && job.display_title
     ? `<small>${escapeHtml(job.display_title)}</small>` : "";
   const phase = workflowState(admin ? { ...job, drive_archive: null } : job, hasPreview, pointCount);
-  const statusText = phase.current === "archive"
+  const canCut = !admin && result && ["completed", "failed"].includes(job.status)
+    && Number.isInteger(job.candidate_count);
+  const waiting = canCut && !hasPreview && job.status === "completed";
+  const statusText = waiting ? t("cuts.waiting") : phase.current === "archive"
     ? t(phase.failure ? "desktop.archiveFailed" : job.drive_archive.status === "queued"
       ? "desktop.archiveQueued" : "workflow.archiving")
     : phase.failure
@@ -549,8 +566,8 @@ function renderJob(job, { admin = false } = {}) {
   const statusClass = phase.failure ? "failed" : phase.current === "done" ? "completed"
     : phase.current === "queued" ? "queued" : "processing";
   const details = job.error || (phase.current === "preview" && phase.failure ? result?.warnings?.join(" · ") : "")
-    || (result && !pointCount ? t("job.summaryNoPoints") : "");
-  const stats = result
+    || (waiting ? t("cuts.hint") : result && !pointCount ? t("job.summaryNoPoints") : "");
+  const stats = waiting ? "" : result
     ? `<div class="job-stats"><span>${t(pointCount === 1 ? "job.statPoints.one" : "job.statPoints.other", { count: `<b>${pointCount}</b>` })}</span>${summary.reel_duration ? `<span>${t("job.statReel", { duration: `<b>${formatDuration(summary.reel_duration)}</b>` })}</span>` : ""}<span>${t("job.statSource", { duration: `<b>${formatDuration(result.media?.duration)}</b>` })}</span></div>`
     : "";
   const archive = admin ? "" : renderDriveArchive(job);
@@ -558,8 +575,15 @@ function renderJob(job, { admin = false } = {}) {
     ? `<div class="result-actions review-actions"><button class="text-button" type="button" data-annotation-launch data-job-id="${escapeHtml(jobId)}" data-source-name="${escapeHtml(title)}">${t("annotation.open")}</button><a href="${HC.url(`/static/review/index.html?job=${encodeURIComponent(jobId)}`)}">${t("annotation.assistedReview")}</a></div>`
     : "";
   const resultPanel = result ? renderResultPanel(result, jobId, title) : "";
-  const candidateReview = result && !admin ? renderCandidateReview(result, jobId) : "";
-  const workflow = admin ? "" : renderJobWorkflow(job, phase);
+  const automated = result?.files?.find(f => f.kind === "reference" && f.name.endsWith("_points_reel.mp4"));
+  const candidateReview = canCut
+    ? `<div class="cut-launch">
+         <button type="button" data-review-cuts="${escapeHtml(jobId)}" data-rendered="${Number(result.cut_revision || 0)}">${t("cuts.open", { n: job.candidate_count })}</button>
+         <a href="${fileAccessUrl(`/api/jobs/${encodeURIComponent(jobId)}/cuts/export`)}" download>${t("cuts.export")}</a>
+         ${automated ? `<a href="${escapeHtml(fileAccessUrl(automated.url, { download: true }))}" download>${t("cuts.auto")}</a>` : ""}
+       </div>` + (!result.review_first && !result.cut_revision ? renderCandidateReview(result, jobId) : "")
+    : result && !admin ? renderCandidateReview(result, jobId) : "";
+  const workflow = admin || waiting ? "" : renderJobWorkflow(job, phase);
   const progressBar =
     job.status === "processing" || job.status === "queued"
       ? `<div class="job-progress-meta"><span>${escapeHtml(jobStage(job))}</span><b>${progress}%</b></div><div class="job-progress"><span style="width:${progress}%"></span></div>`
@@ -567,6 +591,7 @@ function renderJob(job, { admin = false } = {}) {
   return `<article class="job ${escapeHtml(job.status)}" data-job-id="${escapeHtml(jobId)}" data-workflow-state="${phase.failure ? "failed" : phase.current === "done" ? "ready" : "active"}">
     <div class="job-title"><div class="job-heading"><strong>${escapeHtml(title)}</strong>${caption}</div><span class="status ${statusClass}">${statusText}</span>${thumbnail}</div>
     <div class="job-facts">${workflow}${details ? `<p class="job-detail">${escapeHtml(details)}</p>` : ""}${progressBar}${stats}<div class="job-archive-slot" hidden>${archive}</div></div>
+    ${result?.garmin ? `<p class="watch-summary">${escapeHtml(watchSummary(result.garmin))}</p>` : ""}
     ${resultPanel}
     ${candidateReview}
     <div class="job-tools">

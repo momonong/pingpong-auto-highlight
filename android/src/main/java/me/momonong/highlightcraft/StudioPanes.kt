@@ -92,7 +92,7 @@ import kotlinx.coroutines.delay
 }
 
 @Composable internal fun FilmDetail(film: Film, state: StudioState, act: StudioActions,
-    settings: () -> Unit, preview: () -> Unit, back: (() -> Unit)?, openHighlights: () -> Unit) {
+    settings: () -> Unit, preview: () -> Unit, back: (() -> Unit)?, openHighlights: () -> Unit, openCandidates: () -> Unit = {}) {
     var remove by rememberSaveable(film.key) { mutableStateOf(false) }
     val c = MaterialTheme.colorScheme
     key(film.key) { Pane {
@@ -129,10 +129,15 @@ import kotlinx.coroutines.delay
         if (film.source == Source.Draft) {
             Subtext(when {
                 state.session?.cloud != null -> "原片將傳至已登入的 pCloud。"
-                state.driveArchiveEnabled == true -> "工作區接收原片後，會儲存到它連接的 Google Drive，並開始剪輯。"
+                state.driveArchiveEnabled == true -> "原片會另行歸檔到 Google Drive。分析完成後即可挑球。"
                 state.workspaceSession != null -> "原片將送到 ${state.workspaceSession?.displayName} 的剪輯工作區。"
                 else -> "連結手機後就能送出原片，並在這裡查看剪輯進度。"
             })
+        }
+        if (film.candidateCount != null && act.cuts != null) {
+            Button(onClick = openCandidates, modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp)) {
+                Text(if (film.candidateCount == 0) "手動補球" else "挑球與調整剪點 · ${film.candidateCount} 段")
+            }
         }
         if (film.playable && film.source == Source.Job) {
             Button(onClick=preview,modifier=Modifier.fillMaxWidth().heightIn(min=50.dp)) {
@@ -153,7 +158,7 @@ import kotlinx.coroutines.delay
             Action.Workspace -> if (state.session?.cloud != null) "在 pCloud 查看" else "開啟網頁工作區"
             else -> null
         }
-        if (label != null && !(film.playable && film.source == Source.Job)) {
+        if (label != null && film.candidateCount == null && !(film.playable && film.source == Source.Job)) {
             val perform = {
                 when (film.action) {
                     Action.Upload -> if (state.session == null) settings() else act.submit(film.id)

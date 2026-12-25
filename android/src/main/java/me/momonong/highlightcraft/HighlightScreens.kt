@@ -32,13 +32,13 @@ import kotlinx.coroutines.launch
     state: StudioState, list: LazyListState, selected: String?, choose: (String) -> Unit,
     settings: () -> Unit, library: () -> Unit, refresh: () -> Unit, earlier: () -> Unit,
 ) {
-    val matches = state.films.filter { it.source == Source.Job && it.highlights.isNotEmpty() }
+    val matches = state.films.filter { it.source == Source.Job && (it.highlights.isNotEmpty() || it.candidateCount != null) }
     val groups = matches.groupBy { it.recordingDate }.entries.sortedByDescending { it.key.orEmpty() }
     LazyColumn(state = list, modifier = Modifier.fillMaxSize().semantics { contentDescription = "精華比賽清單" },
         contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("已剪好的比賽", Modifier.weight(1f).semantics { heading() },
+                Text(if (matches.any { it.candidateCount != null && it.highlights.isEmpty() }) "挑球與精華" else "已剪好的比賽", Modifier.weight(1f).semantics { heading() },
                     style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
                 if (state.workspaceSession != null) IconButton(onClick = refresh, enabled = !state.refreshing,
                     modifier = Modifier.semantics { contentDescription = "重新整理精華" }) { Glyph(Mark.Refresh) }
@@ -73,7 +73,9 @@ import kotlinx.coroutines.launch
             items(recordings, key = { it.key }) { film ->
                 val points = film.highlights.count { it.kind == HighlightKind.Point }
                 val hasReel = film.highlights.any { it.kind == HighlightKind.Reel }
-                val summary = listOfNotNull(if (hasReel) "整場精華" else null,
+                val summary = listOfNotNull(
+                    film.candidateCount?.let { if (!hasReel) "待挑球 · $it 段候選" else null },
+                    if (hasReel) "整場精華" else null,
                     if (points > 0) "$points 段單球" else null).joinToString(" · ")
                 Surface(onClick = { choose(film.key) }, shape = MaterialTheme.shapes.small,
                     color = if (selected == film.key) MaterialTheme.colorScheme.secondaryContainer

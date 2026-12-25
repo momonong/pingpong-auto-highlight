@@ -143,10 +143,14 @@ def inventory(root, source_root):
                              for t in tables}}
         if p.name == 'state.sqlite3':
             known = {'users', 'sessions', 'uploads', 'jobs', 'drive_imports', 'drive_archives',
-                     'annotations', 'cleanup_queue', 'local_batch_publications', 'phone_keys'}
+                     'annotations', 'cleanup_queue', 'local_batch_publications', 'phone_keys',
+                     'garmin_devices', 'garmin_markers', 'cut_reviews'}
             for table, columns in (
                 ('local_batch_publications', {'source_key', 'user_id', 'job_id'}),
                 ('phone_keys', {'public_key', 'user_id', 'created_at'}),
+                ('garmin_devices', {'token_hash', 'code', 'expires_at', 'user_id'}),
+                ('garmin_markers', {'user_id', 'occurred_at', 'received_at'}),
+                ('cut_reviews', {'job_id', 'generation', 'revision', 'sheet_json', 'updated_at'}),
             ):
                 if table in tables and {r['name'] for r in c.execute(
                         f'pragma table_info({table})')} != columns:
@@ -163,8 +167,17 @@ def inventory(root, source_root):
                 'where u.id is null').fetchone()[0]
             for row in c.execute('select path,size,offset,status from uploads'):
                 target = mapped(row['path'])
-                expected = row['size'] if row['status'] == 'completed' else row['offset']
-                if target and (not target.is_file() or target.stat().st_size != expected):
+                if target is None:
+                    continue
+                expected = row['size']
+                if row['status'] == 'uploading':
+                    # UploadStore publishes the final path only after the last chunk.
+                    if target.exists() or not 0 <= row['offset'] <= row['size']:
+                        missing.append(row['path'])
+                        continue
+                    target = target.with_name(target.name + '.part')
+                    expected = row['offset']
+                if not target.is_file() or target.stat().st_size != expected:
                     missing.append(row['path'])
             for row in c.execute('select id,result_json from jobs where result_json is not null'):
                 for f in json.loads(row['result_json']).get('files', []):

@@ -10,8 +10,8 @@ android {
         applicationId = "me.momonong.highlightcraft"
         minSdk = 28
         targetSdk = 37
-        versionCode = 17
-        versionName = "0.6.2"
+        versionCode = 18
+        versionName = "0.7.0"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

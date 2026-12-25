@@ -30,7 +30,9 @@ class SyntheticProcessor:
     def __init__(self, media: Path):
         self.expected = media.read_bytes()
 
-    def run(self, source: Path, output_dir: Path, progress=None, *, source_name=None):
+    def run(
+        self, source: Path, output_dir: Path, progress=None, *, source_name=None, review_first=False
+    ):
         if source_name != MEDIA_NAME or source.read_bytes() != self.expected:
             raise AssertionError("上傳後的檔名或內容與合成影片不符")
         output_dir.mkdir()
@@ -50,7 +52,16 @@ class SyntheticProcessor:
                 str(output_dir / name),
             ], check=True)
             files.append({"name": name, "kind": "point"})
-        return {"source_name": source_name, "files": files, "points": points}
+        if not review_first:
+            raise AssertionError("新版 Android 必須在上傳時要求先挑球")
+        # Include a legacy reel so the original download and sharing checks still run.
+        return {
+            "source_name": source_name, "files": files, "points": points,
+            "media": {"duration": 1.0},
+            "candidates": [
+                {"rally_start": 0.33, "rally_end": 0.60, "selection": "below-score-threshold"}
+            ],
+        }
 
 
 class Disconnects:

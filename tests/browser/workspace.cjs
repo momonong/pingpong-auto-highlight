@@ -86,6 +86,29 @@ const net = require('node:net');
     assert.equal(await page.locator('h1:visible').innerText(), '我的影片');
     await page.waitForFunction(() => document.querySelector('#serviceStatus').dataset.state === 'online');
 
+    // The data field can post a timestamp, but only the signed-in browser can link it.
+    const pair = await (await fetch(url + '/api/garmin/pair', {method: 'POST'})).json();
+    await page.locator('#accountSettingsButton').click();
+    await page.getByText('尚未配對', {exact: true}).waitFor();
+    await page.locator('#watchCode').fill(pair.code);
+    await page.locator('#watchForm button[type=submit]').click();
+    await page.locator('#unlinkWatch').waitFor();
+    const marker = await fetch(url + '/api/highlights/markers', {
+      method: 'POST', headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + pair.token},
+      body: JSON.stringify({occurred_at: Math.floor(Date.now() / 1000)}),
+    });
+    assert.equal(marker.status, 200);
+    await page.locator('#checkWatch').click();
+    await page.getByText(/最近一次計圈/).waitFor();
+    await page.setViewportSize({width: 390, height: 844});
+    await page.locator('#watchForm').screenshot({path: path.join(dir, 'watch-mobile.png')});
+    assert(await page.locator('#watchForm').evaluate(el => el.scrollWidth <= el.clientWidth));
+    page.once('dialog', dialog => dialog.accept());
+    await page.locator('#unlinkWatch').click();
+    await page.locator('#unlinkWatch').waitFor({state: 'hidden'});
+    await page.setViewportSize({width: 1440, height: 1000});
+    await page.locator('#accountSecurity summary').click();
+
     // An in-flight final chunk is not a receipt. Do not count previously saved bytes as speed.
     const inFlight = await page.evaluate(() => {
       const mib = 1024 ** 2;
@@ -175,6 +198,23 @@ const net = require('node:net');
     assert.match(await card.locator('[data-candidate-padding]').innerText(), /前 未知 · 後 未知/);
     assert.equal(await card.locator('.candidate-review video').isVisible(), false);
     await card.locator('.candidate-review > summary').click();
+
+    // A previously unselected candidate must be playable and trimmable from the source.
+    await card.locator('[data-review-cuts]').click();
+    const editor = page.locator('#cutEditor');
+    await editor.locator('[data-clip="c2"]').click();
+    await page.waitForFunction(() => document.querySelector('#cutEditor video')?.readyState >= 2);
+    await editor.locator('[data-action="trim"]').click();
+    await editor.locator('[data-edge="start_ms"] [data-step="100"]').click();
+    await editor.locator('[data-action="keep"]').click();
+    await editor.locator('[data-clip="c2"][data-choice="keep"]').waitFor();
+    await editor.locator('[data-action="close"]').click();
+    await editor.waitFor({ state: 'detached' });
+    const decisions = await (await context.request.get(url + '/api/jobs/' + jobs[0].id + '/cuts/export')).json();
+    assert.equal(decisions.exported_revision, null);
+    assert.equal(decisions.clips[0].decision, 'pending');
+    assert.equal(decisions.clips[1].decision, 'keep');
+    assert.equal(decisions.clips[1].start_ms, decisions.clips[1].initial_start_ms + 100);
 
     // Multiple picks are staged before consent and use separate TUS sessions.
     const batch = ['PXL_20261128_074945585.mp4', 'PXL_20261202_091100000.mp4'].map(name => ({

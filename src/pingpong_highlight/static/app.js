@@ -278,6 +278,60 @@ elements.guideButton.addEventListener("click", () => {
   elements.quickGuide.querySelector("summary")?.focus({ preventScroll: true });
 });
 elements.changePasswordForm.addEventListener("submit", changeOwnPassword);
+
+const watchForm = document.querySelector("#watchForm");
+const unlinkWatch = document.querySelector("#unlinkWatch");
+let watchRequest = 0;
+
+async function manageWatch(action = "status") {
+  if (!currentUser) return;
+  const generation = authGeneration;
+  const userId = currentUser.id;
+  const request = ++watchRequest;
+  const status = document.querySelector("#watchStatus");
+  const error = document.querySelector("#watchError");
+  const current = () => request === watchRequest && sessionIsCurrent(generation, userId);
+  const controls = [...watchForm.querySelectorAll("button")];
+  controls.forEach(button => button.disabled = true);
+  error.hidden = true;
+  try {
+    if (action !== "status") {
+      const link = action === "approve";
+      await apiFetch("/api/garmin/" + action, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-HighlightCraft-Watch": link ? "approve" : userId },
+        body: link ? JSON.stringify({ user_id: userId, code: document.querySelector("#watchCode").value }) : undefined,
+      });
+      if (!current()) return;
+      watchForm.reset();
+    }
+    const state = await (await apiFetch("/api/garmin")).json();
+    if (!current()) return;
+    unlinkWatch.hidden = !state.linked;
+    status.hidden = false;
+    setText(status, !state.linked ? "watch.unlinked" : state.last_mark ? "watch.last" : "watch.ready", {
+      time: new Date(state.last_mark * 1000).toLocaleString(i18n.locale(), { hour12: false }),
+    });
+  } catch (failure) {
+    if (!current()) return;
+    error.hidden = false;
+    setText(error, failure.status === 410 ? "watch.invalid" : "phone.retry");
+  } finally {
+    if (request === watchRequest) controls.forEach(button => button.disabled = false);
+  }
+}
+
+elements.accountSecurity.addEventListener("toggle", () => {
+  if (elements.accountSecurity.open) manageWatch();
+});
+document.querySelector("#checkWatch").addEventListener("click", () => manageWatch());
+watchForm.addEventListener("submit", event => {
+  event.preventDefault();
+  if (unlinkWatch.hidden || window.confirm(t("watch.replace"))) manageWatch("approve");
+});
+unlinkWatch.addEventListener("click", () => {
+  if (window.confirm(t("watch.confirm"))) manageWatch("revoke");
+});
 elements.adminPasswordForm.addEventListener("submit", (event) => {
   event.preventDefault();
   const password = elements.adminResetPassword.value;

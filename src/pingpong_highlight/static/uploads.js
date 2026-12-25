@@ -83,6 +83,7 @@ async function createSession(
 ) {
   const metadata = [
     `filename ${encodeMetadata(file.name)}`,
+    `workflow ${encodeMetadata("review")}`,
     `filetype ${encodeMetadata(file.type || "application/octet-stream")}`,
   ].join(",");
   const response = await apiFetch("/api/uploads", {

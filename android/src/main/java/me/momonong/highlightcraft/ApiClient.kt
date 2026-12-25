@@ -41,6 +41,8 @@ data class CraftJob(
     val recordingTime: String? = null,
     val displayTitle: String? = null,
     val mediaRevision: String? = null,
+    val candidateCount: Int? = null,
+    val renderedRevision: Int? = null,
 ) {
     val previewFilename: String? get() = videos.firstOrNull()?.filename
 }
@@ -335,6 +337,8 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
                     recordingTime = display.time,
                     displayTitle = display.title,
                     mediaRevision = item.stringField("updated_at"),
+                    candidateCount = item.nonnegativeInt("candidate_count"),
+                    renderedRevision = item.objectField("result")?.nonnegativeInt("cut_revision"),
                 )
             }
             val end = offset + rows.size
@@ -407,6 +411,37 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         val body = if (combine) JsonObject().apply {
             add("filenames", JsonArray().also { array -> filenames.forEach(array::add) })
         }.jsonBody() else null
+        downloadMp4(session, path, body, destination, cancellation, onProgress)
+    }
+
+    internal fun cuts(session: CraftSession, jobId: String, edit: CutEdit?, cancellation: ApiCancellation): CutSheet {
+        require(API_ENTITY_ID.matches(jobId))
+        return request("/api/jobs/$jobId/cuts", 200, if (edit == null) "GET" else "POST",
+            session, body = edit?.json()?.jsonBody(), cancellation = cancellation) {
+            parseCuts(it.payload(), jobId)
+        }
+    }
+
+    internal fun confirmCuts(session: CraftSession, jobId: String, sheet: CutSheet, cancellation: ApiCancellation) {
+        require(API_ENTITY_ID.matches(jobId))
+        request("/api/jobs/$jobId/cuts/render", 202, "POST", session, body = sheet.version().jsonBody(),
+            cancellation = cancellation) { response ->
+            val result = response.payload()
+            check(result.text("job_id") == jobId && result.nonnegativeInt("revision") == sheet.revision)
+        }
+    }
+
+    internal fun downloadCut(session: CraftSession, jobId: String, preview: PreviewRange, file: File,
+        cancellation: ApiCancellation, progress: (Long, Long?) -> Unit) {
+        require(API_ENTITY_ID.matches(jobId) && API_ENTITY_ID.matches(preview.generation))
+        val path = "/api/jobs/$jobId/cuts/preview?generation=${preview.generation}" +
+            "&start_ms=${preview.start}&end_ms=${preview.end}"
+        downloadMp4(session, path, null, file, cancellation, progress)
+    }
+
+    private fun downloadMp4(session: CraftSession, path: String, body: RequestBody?, destination: File,
+        cancellation: ApiCancellation?, onProgress: (Long, Long?) -> Unit) {
+        val combine = body != null
         val target = destination.absoluteFile
         val folder = target.parentFile ?: throw IOException("無法找到手機上的影片暫存空間。")
         if (!folder.isDirectory && !folder.mkdirs()) throw IOException("無法建立手機上的影片暫存空間。")
@@ -419,7 +454,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         try {
             request(path, 200, if (combine) "POST" else "GET", session,
                 headers = mapOf("Accept" to "video/mp4"), body = body, cancellation = cancellation,
-                client = if (combine) REEL_CLIENT else CLIENT) { response ->
+                client = if (combine || "/cuts/preview?" in path) REEL_CLIENT else CLIENT) { response ->
                 val mediaType = response.body.contentType()
                 if (mediaType?.type != "video" && mediaType?.toString() != "application/octet-stream") {
                     throw IOException("伺服器沒有回傳可播放的影片。")
@@ -466,7 +501,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
     fun importDrive(session: CraftSession, url: String): CraftImport {
         val link = url.trim()
         require(link.isNotEmpty() && link.length <= 2048) { "請輸入 Google Drive 影片連結。" }
-        val input = JsonObject().apply { addProperty("url", link) }
+        val input = JsonObject().apply { addProperty("url", link); addProperty("review_first", true) }
         return try {
             request("/api/drive-imports", 202, method = "POST", session = session, body = input.jsonBody()) {
                 it.payload().driveImport()
@@ -504,7 +539,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
 
             override fun create(item: TransferItem): String {
                 if (!session.owns(item.base, item.userId)) throw IOException("這筆上傳不屬於目前帳號。")
-                val metadata = "filename ${encode(item.filename)},filetype ${encode(item.mimeType)}"
+                val metadata = "filename ${encode(item.filename)},filetype ${encode(item.mimeType)},workflow ${encode("review")}"
                 val headers = TUS_HEADERS + mapOf(
                     "Upload-Length" to item.size.toString(),
                     "Upload-Metadata" to metadata,

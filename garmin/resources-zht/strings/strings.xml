@@ -1,0 +1,12 @@
+<strings>
+    <string id="AppName">HighlightCraft 好球</string>
+    <string id="Pair">HC 配對碼</string>
+    <string id="Connecting">正在連線</string>
+    <string id="Marked">HC 好球</string>
+    <string id="Pending">待傳</string>
+    <string id="StorageError">儲存失敗</string>
+    <string id="WrongUser">帳號不符</string>
+    <string id="Ready">按計圈標記</string>
+    <string id="Synced">已同步</string>
+    <string id="EnterCode">請在網頁輸入</string>
+</strings>

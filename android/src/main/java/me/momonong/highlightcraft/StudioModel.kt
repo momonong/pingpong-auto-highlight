@@ -59,6 +59,8 @@ internal data class Film(
     val technical: MatchTechnicalData? = null,
     val recordingDate: String? = null,
     val playbackRevision: String? = null,
+    val candidateCount: Int? = null,
+    val renderedRevision: Int? = null,
     val recordingTime: String? = null,
 )
 
@@ -164,8 +166,9 @@ internal fun transferFilm(t: TransferItem, cloud: Boolean, progress: UploadProgr
 }
 
 internal fun jobFilm(j: CraftJob): Film {
+    val waiting = j.candidateCount != null && j.previewFilename == null
     val status = when (j.status) {
-        "completed" -> "剪輯完成"
+        "completed" -> if (waiting) "待挑球" else "剪輯完成"
         "failed" -> "剪輯待處理"
         "queued" -> "等待剪輯"
         "processing", "running" -> "剪輯中"
@@ -181,14 +184,14 @@ internal fun jobFilm(j: CraftJob): Film {
     val caption = j.displayTitle?.takeIf { j.recordingDate != null && j.recordingTime != null } ?: "HighlightCraft 剪輯"
     return Film("job/${j.id}", j.id, title, Source.Job, status, caption,
         j.error?.takeIf { it.isNotBlank() } ?: when (j.status) {
-            "completed" -> "成品已備妥。"
+            "completed" -> if (waiting) "已找到 ${j.candidateCount} 段候選。挑好球、調整剪點後再輸出精華。" else "成品已備妥。"
             "queued" -> "原片已送達，正在等候主機處理。"
             else -> j.stage?.let { "主機回報的階段為 $it。" } ?: "主機正在處理這支影片。"
         }, j.progress.toFloat().coerceIn(0f, 1f), action = Action.Workspace, error = j.status == "failed",
         playable = j.previewFilename != null, stage = stage, archive = j.driveArchive,
         archiveUploadId = j.uploadId, highlights = j.videos.filter { it.kind != HighlightKind.Other },
-        technical = j.technical, recordingDate = j.recordingDate, recordingTime = j.recordingTime,
-        playbackRevision = j.mediaRevision)
+        technical = j.technical, recordingDate = j.recordingDate, recordingTime = j.recordingTime, playbackRevision = j.mediaRevision,
+        candidateCount = j.candidateCount, renderedRevision = j.renderedRevision)
 }
 
 private fun driveFilm(d: CraftImport): Film {
@@ -718,6 +721,39 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
             request.invokeOnCancellation { cancellation.cancel() }
             request.resumeWith(runCatching { block(cancellation) })
         }
+    }
+
+    val cutActions = CutActions(
+        loadOrSave = { film, edit ->
+            withCutSession(film) { api, session, cancel -> api.cuts(session, film.id, edit, cancel) }
+        },
+        render = { film, sheet ->
+            withCutSession(film) { api, session, cancel -> api.confirmCuts(session, film.id, sheet, cancel) }
+            state.update { it.copy(message = "已送出精華，完成後可在比賽精華播放和分享。") }
+            refresh()
+        },
+        preview = { film, range, progress ->
+            val viewer = requireNotNull(state.value.workspaceSession)
+            val key = PlaybackKey(viewer.owner(), film.id, "cut-${range.start}-${range.end}", range.generation)
+            val file = playbackCache.open(key, progress) { file, update ->
+                withCutSession(film) { api, session, cancel ->
+                    check(session == viewer)
+                    api.downloadCut(session, film.id, range, file, cancel, update)
+                }
+            }
+            check(state.value.workspaceSession == viewer && viewer.expiresAt > System.currentTimeMillis())
+            file
+        }
+    )
+
+    private suspend fun <T> withCutSession(film: Film,
+        request: (CraftApi, CraftSession, ApiCancellation) -> T): T {
+        check(film.source == Source.Job && film.candidateCount != null)
+        val session = requireNotNull(state.value.workspaceSession) { "請先登入。" }
+        check(session.expiresAt > System.currentTimeMillis()) { "請重新登入後繼續。" }
+        val result = mediaRequest { cancel -> request(CraftApi(session.base), session, cancel) }
+        check(session == state.value.workspaceSession) { "已切換帳號。" }
+        return result
     }
 
     suspend fun thumbnail(film: Film): Bitmap? = thumbnailSlots.withPermit {

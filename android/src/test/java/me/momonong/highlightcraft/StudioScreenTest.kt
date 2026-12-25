@@ -382,9 +382,39 @@ class StudioScreenTest {
         capture("tabletop-progress")
     }
 
+    @Test fun signedInLibraryKeepsUpdatesInSettingsAcrossTabs() = ui {
+        setContent { CraftTheme(darkTheme = true) { StudioApp(state, null, StudioActions()) } }
+        onNodeWithText("更新").assertDoesNotExist()
+        onNodeWithText("設定").assertIsDisplayed()
+        capture("folded-library-dark")
+        onNodeWithText("比賽精華").performClick()
+        onNodeWithText("更新").assertDoesNotExist()
+        onNodeWithText("設定").performClick()
+        onNodeWithText("應用程式更新").assertIsDisplayed().assertHasClickAction()
+    }
+
+    @Test fun compactHeaderKeepsSettingsReachableAtDoubleTextSizeWithoutAnimations() = ui {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val global = android.provider.Settings.Global.ANIMATOR_DURATION_SCALE
+        val previous = android.provider.Settings.Global.getString(app.contentResolver, global)
+        try {
+            android.provider.Settings.Global.putFloat(app.contentResolver, global, 0f)
+            setContent {
+                CompositionLocalProvider(LocalDensity provides Density(1f, 2f)) {
+                    CraftTheme { StudioApp(state, null, StudioActions()) }
+                }
+            }
+            onNodeWithText("設定").assertIsDisplayed().performClick()
+            onNodeWithText("應用程式更新").assertIsDisplayed().assertHasClickAction()
+            capture("settings-double-text")
+        } finally {
+            android.provider.Settings.Global.putString(app.contentResolver, global, previous)
+        }
+    }
+
     @Test fun opensUpdateAndKeepsAuthenticationUsableWithLargeTextInDarkMode() = ui {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val updater = UpdateViewModel(app) { null }
+        val updater = UpdateViewModel(app, SavedStateHandle()) { null }
         setContent {
             CompositionLocalProvider(LocalDensity provides Density(1f,1.6f)) {
                 CraftTheme(darkTheme=true) { StudioApp(StudioState(initialized=true),null,StudioActions(),updater) }
@@ -465,12 +495,13 @@ class StudioScreenTest {
     @Test fun updateChecksWithoutWorkspaceOrDriveAndDistinguishesAnUnpublishedFeed() = ui {
         val app = ApplicationProvider.getApplicationContext<Application>()
         var checks = 0
-        val updater = UpdateViewModel(app) {
+        val updater = UpdateViewModel(app, SavedStateHandle()) {
             checks++
             if (checks == 1) null else UpdateRelease(app.packageName, BuildConfig.VERSION_CODE + 1, "0.3.1",
                 23_068_672, "0".repeat(64), listOf("改善折疊螢幕閱讀體驗。"))
         }
-        setContent { CraftTheme { UpdateSection(updater) } }
+        setContent { CraftTheme { StudioApp(StudioState(initialized = true), null, StudioActions(), updater) } }
+        onNodeWithText("設定").performClick()
         onNodeWithText("應用程式更新").performClick()
         waitUntil(timeoutMillis = 5000) { onAllNodesWithText("官方更新尚未提供。").fetchSemanticsNodes().isNotEmpty() }
         onNodeWithText("授權讀取更新檔").assertDoesNotExist()
@@ -665,6 +696,68 @@ class StudioScreenTest {
         onNodeWithText("密碼").assertDoesNotExist()
         onNodeWithText(CraftApi.DEFAULT_BASE).assertDoesNotExist()
         capture("fingerprint-ready")
+    }
+
+    @Test fun decisionsAndTrimsAreExplicitBeforeRendering() = ui {
+        val pending = reviewed.copy(playable = false, candidateCount = 2, status = "待挑球")
+        val first = CandidateCut("c1", 1, 1000, 7900, 1000, 7900, "pending", "scene-filtered", false, .27, "warm_up_drill")
+        val second = first.copy(id = "c2", number = 2, start = 8000, end = 12000, watch = true)
+        var sheet = CutSheet("a".repeat(32), 0, 48000, 300, 90000, listOf(first, second))
+        val file = CompletableDeferred<PlaybackMedia>()
+        var rendered: CutSheet? = null
+        val api = CutActions(loadOrSave = { _, edit ->
+            if (edit != null) sheet = sheet.copy(revision = sheet.revision + 1, clips = sheet.clips.map {
+                if (it.id == edit.id) it.copy(start = edit.start, end = edit.end, decision = edit.decision) else it
+            })
+            sheet
+        }, render = { _, saved -> rendered = saved }, preview = { _, _, _ -> file.await() })
+        setContent { CraftTheme { StudioApp(state.copy(films = listOf(pending)), null, StudioActions(cuts = api)) } }
+        onNodeWithText("比賽精華").performClick()
+        onNodeWithText(pending.title).performClick()
+        onNodeWithText("輸出精華").assertIsNotEnabled()
+        onNodeWithText("Garmin 標記", substring = true).assertExists()
+        capture("candidate-inbox")
+        onNodeWithText("模型判為暖身", substring = true).performClick()
+        onNodeWithText("調整剪點").performClick()
+        onNodeWithContentDescription("起點提前0.1 秒").performScrollTo().performClick()
+        onNodeWithContentDescription("終點延後1.0 秒").performScrollTo().performClick()
+        capture("candidate-trim")
+        onNodeWithText("保留並看下一球").performScrollTo().performClick()
+        onNodeWithText("第 2 球 · 待決定").assertExists()
+        onNodeWithText("上一球").performScrollTo().performClick()
+        onNodeWithText("改回待決定").performScrollTo().performClick()
+        onNodeWithText("輸出精華").assertIsNotEnabled()
+        onNodeWithText("保留並看下一球").performScrollTo().performClick()
+        runOnIdle {
+            assertEquals(900, sheet.clips[0].start)
+            assertEquals(8900, sheet.clips[0].end)
+            assertEquals("keep", sheet.clips[0].decision)
+            assertEquals("pending", sheet.clips[1].decision)
+            assertNull(rendered)
+        }
+        onNodeWithText("輸出精華").performClick()
+        onNodeWithText("確認輸出").performClick()
+        runOnIdle { assertEquals(sheet, rendered) }
+    }
+
+    @Test @Config(qualifiers = "zh-rTW-w884dp-h412dp-land-night-mdpi")
+    fun darkLandscapeAllowsAddingMissedRalliesBySourceTime() = ui {
+        val pending = reviewed.copy(playable = false, candidateCount = 0)
+        val empty = CutSheet("a".repeat(32), 0, 3000000, 300, 90000, emptyList())
+        val never = CompletableDeferred<PlaybackMedia>()
+        setContent { CraftTheme(darkTheme = true) { CutEditor(pending, CutActions(
+            loadOrSave = { _, edit ->
+                if (edit == null) empty else empty.copy(revision = 1, clips = listOf(
+                    CandidateCut("m1", 1, edit.start, edit.end, edit.start, edit.end,
+                        "pending", "manual", false, null, null)))
+            }, render = { _, _ -> fail() }, preview = { _, _, _ -> never.await() }
+        ), null) {} } }
+        onNodeWithText("＋ 補一球").performClick()
+        onNode(hasSetTextAction()).performTextInput("40:21")
+        onNodeWithText("新增候選").performClick()
+        onNodeWithText("手動補球").assertExists()
+        onNodeWithText("起點  40:16.0").assertExists()
+        capture("manual-landscape")
     }
 
     private fun ui(block: suspend AndroidComposeUiTest<ComponentActivity>.() -> Unit) {

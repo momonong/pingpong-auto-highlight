@@ -8,9 +8,9 @@
     <title data-i18n="meta.title">HighlightCraft — 桌球精彩集錦</title>
     <meta name="hc-root-path" content="__HC_ROOT_PATH__">
     <script src="__HC_ROOT_PATH__/static/paths.js"></script>
-    <script src="__HC_ROOT_PATH__/static/i18n.js?v=1.9.0"></script>
+    <script src="__HC_ROOT_PATH__/static/i18n.js?v=1.11.0"></script>
     <link rel="icon" href="__HC_ROOT_PATH__/static/brand.svg" type="image/svg+xml" />
-    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/styles.css?v=1.9.0" />
+    <link rel="stylesheet" href="__HC_ROOT_PATH__/static/styles.css?v=1.11.0" />
   </head>
   <body>
     <header id="top" class="topbar">
@@ -175,7 +175,7 @@
           </form>
 
           <p id="archiveDestination" class="upload-note" data-i18n="desktop.archiveLocal">原片會儲存在此帳號的工作區。</p>
-          <p class="upload-note" data-i18n="desktop.keepTabOpen">直傳期間請保留此頁。上傳完成後，剪輯會在背景繼續。</p>
+          <p class="upload-note" data-i18n="desktop.keepTabOpen">直傳期間請保留此頁。上傳完成後可先離開，分析完再回來挑球。</p>
         </article>
       </section>
 
@@ -187,8 +187,8 @@
         <div class="guide-grid">
           <article><div><b data-i18n="guide.step1Title">選擇原始影片</b><p data-i18n="guide.step1Body">點選上傳區從手機相簿挑選 MOV、MP4 或 HEVC；也可以貼上已開啟「知道連結的任何人」檢視權限的 Google Drive 連結。</p></div></article>
           <article><div><b data-i18n="guide.step2Title">等待上傳完成</b><p data-i18n="guide.step2Body">直傳期間請保持頁面與這台電腦在線；中斷後重新選同一個檔案，就會從已收到的位置續傳。</p></div></article>
-          <article><div><b data-i18n="guide.step3Title">讓系統背景剪輯</b><p data-i18n="guide.step3Body">看到「已排入佇列」後就能關閉頁面。系統會分析每一分、挑選精彩回合，再輸出一支 Reel。</p></div></article>
-          <article><div><b data-i18n="guide.step4Title">回到影片庫取件</b><p data-i18n="guide.step4Body">登入同一帳號即可查看自己的所有影片。完成後可預覽 Reel、下載 MP4，或展開單分片段與分析檔。</p></div></article>
+          <article><div><b data-i18n="guide.step3Title">回到影片庫挑球</b><p data-i18n="guide.step3Body">排入佇列後就能關閉頁面。看到「待挑球」時，開啟全部候選，試播並調整每球的起點和終點。</p></div></article>
+          <article><div><b data-i18n="guide.step4Title">確認並輸出精華</b><p data-i18n="guide.step4Body">按「輸出精華」只會合成已保留的球。完成後可播放、下載 MP4，或下載偏好紀錄。</p></div></article>
         </div>
         <p class="guide-note"><b data-i18n="guide.privacyLabel">隱私提醒：</b><span data-i18n="guide.privacyBody">每個帳號只看得到自己的內容；請勿共用帳號。管理員為維護儲存空間，可查看與移除所有使用者的影片。</span></p>
         <p class="guide-note guide-language"><b data-i18n="guide.languageLabel">語言切換：</b><span data-i18n="guide.languageBody">右上角的「中 / EN」可隨時切換繁體中文與英文；重新整理或下次開啟時會沿用你的選擇。</span></p>
@@ -196,9 +196,25 @@
 
       <details id="accountSecurity" class="panel account-security">
         <summary>
-          <span><b data-i18n="account.changePassword">更改我的登入密碼</b></span>
+          <span><b data-i18n="watch.settings">密碼與裝置配對</b></span>
           <span class="guide-toggle"><span data-i18n="account.openSettings">開啟設定</span><i aria-hidden="true"></i></span>
         </summary>
+        <form id="watchForm" class="watch-form">
+          <div>
+            <label for="watchCode" data-i18n="watch.title">Garmin 好球標記</label>
+            <p data-i18n="watch.guide">在桌球活動開啟 HighlightCraft 資料欄位，輸入錶上的 8 位數配對碼。配對後，打完好球按一次計圈鍵。</p>
+          </div>
+          <div class="watch-actions">
+            <input id="watchCode" type="text" inputmode="numeric" autocomplete="off" pattern="[0-9]{8}" maxlength="8" required placeholder="8 位數配對碼" data-i18n-placeholder="watch.code" />
+            <button type="submit" class="primary" data-i18n="watch.link">配對手錶</button>
+            <button type="button" class="secondary" id="unlinkWatch" hidden data-i18n="watch.unlink">解除配對</button>
+          </div>
+          <div class="watch-actions">
+            <p id="watchStatus" role="status"></p>
+            <button type="button" class="text-button" id="checkWatch" data-i18n="watch.refresh">查詢最新標記</button>
+          </div>
+          <p role="alert" id="watchError" hidden></p>
+        </form>
         <form id="changePasswordForm" class="change-password-form">
           <label><span data-i18n="account.currentPassword">目前密碼</span><input id="currentPassword" type="password" autocomplete="current-password" required /></label>
           <label><span data-i18n="account.newPassword">新密碼</span><input id="changedPassword" type="password" minlength="8" autocomplete="new-password" required /></label>
@@ -410,16 +426,17 @@
       </div>
     </section>
 
-    <script src="__HC_ROOT_PATH__/static/core.js?v=1.9.0" defer></script>
-    <script src="__HC_ROOT_PATH__/static/connection.js?v=1.9.0" defer></script>
-    <script src="__HC_ROOT_PATH__/static/uploads.js?v=1.9.0" defer></script>
-    <script src="__HC_ROOT_PATH__/static/results.js?v=1.9.0" defer></script>
-    <script src="__HC_ROOT_PATH__/static/annotations.js?v=1.9.0" defer></script>
-    <script src="__HC_ROOT_PATH__/static/sources.js?v=1.9.0" defer></script>
-    <script src="__HC_ROOT_PATH__/static/admin.js?v=1.9.0" defer></script>
-    <script src="__HC_ROOT_PATH__/static/activity.js?v=1.9.0" defer></script>
-    <script src="__HC_ROOT_PATH__/static/workspace.js?v=1.9.0" defer></script>
-    <script src="__HC_ROOT_PATH__/static/mobile-release.js?v=1.9.0" defer></script>
-    <script src="__HC_ROOT_PATH__/static/app.js?v=1.9.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/core.js?v=1.11.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/connection.js?v=1.11.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/uploads.js?v=1.11.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/results.js?v=1.11.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/cuts.js?v=1.11.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/annotations.js?v=1.11.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/sources.js?v=1.11.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/admin.js?v=1.11.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/activity.js?v=1.11.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/workspace.js?v=1.11.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/mobile-release.js?v=1.11.0" defer></script>
+    <script src="__HC_ROOT_PATH__/static/app.js?v=1.11.0" defer></script>
   </body>
 </html>

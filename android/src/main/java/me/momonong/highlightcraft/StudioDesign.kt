@@ -31,26 +31,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 private val light = lightColorScheme(
-    primary = Color(0xff172025), onPrimary = Color.White, secondary = Color(0xff1d5fbf), onSecondary = Color.White,
-    secondaryContainer = Color(0xffe0ebfa), onSecondaryContainer = Color(0xff102c51),
-    tertiary = Color(0xff236345), onTertiary = Color.White,
-    background = Color(0xfff5f5f2), surface = Color(0xfff5f5f2), surfaceContainerLowest = Color.White,
-    surfaceContainerLow = Color(0xfff0f1ee), surfaceContainer = Color(0xffeaece9),
-    surfaceContainerHigh = Color(0xffe1e5e2), surfaceContainerHighest = Color(0xffd8ddda),
-    surfaceVariant = Color(0xffe8ebe9), onSurface = Color(0xff172025), onBackground = Color(0xff172025),
-    onSurfaceVariant = Color(0xff515d61), outline = Color(0xff778387), outlineVariant = Color(0xffd6dad7),
-    error = Color(0xff9d2c21), errorContainer = Color(0xffffe7e2), onErrorContainer = Color(0xff65190f),
+    primary = Color(0xffa43600), onPrimary = Color.White,
+    primaryContainer = Color(0xffff833b), onPrimaryContainer = Color(0xff241409),
+    secondary = Color(0xff934019), onSecondary = Color.White,
+    secondaryContainer = Color(0xffffe5d4), onSecondaryContainer = Color(0xff612400),
+    tertiary = Color(0xff136355), onTertiary = Color.White,
+    background = Color(0xfff4f5f7), surface = Color(0xfff4f5f7), surfaceContainerLowest = Color.White,
+    surfaceContainerLow = Color(0xffeff0f2), surfaceContainer = Color(0xffe9ebee),
+    surfaceContainerHigh = Color(0xffe2e5e9), surfaceContainerHighest = Color(0xffdce0e5),
+    surfaceVariant = Color(0xffe8ebef), onSurface = Color(0xff191c20), onBackground = Color(0xff191c20),
+    onSurfaceVariant = Color(0xff4c545f), outline = Color(0xff707884), outlineVariant = Color(0xffcdd1d7),
+    error = Color(0xffae1738), errorContainer = Color(0xffffe5e8), onErrorContainer = Color(0xff750b23),
 )
 private val dark = darkColorScheme(
-    primary = Color(0xffedf1ee), onPrimary = Color(0xff18201d), secondary = Color(0xffa9caff), onSecondary = Color(0xff112d50),
-    secondaryContainer = Color(0xff29405c), onSecondaryContainer = Color(0xffecf3ff),
-    tertiary = Color(0xff9defbd), onTertiary = Color(0xff153a28),
-    background = Color(0xff101312), surface = Color(0xff101312), surfaceContainerLowest = Color(0xff151816),
-    surfaceContainerLow = Color(0xff1b201d), surfaceContainer = Color(0xff252c28),
-    surfaceContainerHigh = Color(0xff323a35), surfaceContainerHighest = Color(0xff3c4740),
-    surfaceVariant = Color(0xff303735), onSurface = Color(0xfff2f5f3), onBackground = Color(0xfff2f5f3),
-    onSurfaceVariant = Color(0xffc6d0ca), outline = Color(0xffa1aea5), outlineVariant = Color(0xff56615a),
-    error = Color(0xffffb4a5), errorContainer = Color(0xff502820), onErrorContainer = Color(0xffffdad4),
+    primary = Color(0xffff9657), onPrimary = Color(0xff2b1607),
+    primaryContainer = Color(0xffff833b), onPrimaryContainer = Color(0xff241409),
+    secondary = Color(0xffffae79), onSecondary = Color(0xff351703),
+    secondaryContainer = Color(0xff50301e), onSecondaryContainer = Color(0xffffd9c1),
+    tertiary = Color(0xff83ddc8), onTertiary = Color(0xff09382f),
+    background = Color(0xff111316), surface = Color(0xff111316), surfaceContainerLowest = Color(0xff1e2126),
+    surfaceContainerLow = Color(0xff191b20), surfaceContainer = Color(0xff25282e),
+    surfaceContainerHigh = Color(0xff30343b), surfaceContainerHighest = Color(0xff3a3e46),
+    surfaceVariant = Color(0xff2c3037), onSurface = Color(0xfff2f3f5), onBackground = Color(0xfff2f3f5),
+    onSurfaceVariant = Color(0xffc1c7d0), outline = Color(0xff9ca3af), outlineVariant = Color(0xff4d525b),
+    error = Color(0xffffb1bc), errorContainer = Color(0xff55182a), onErrorContainer = Color(0xffffd9e0),
 )
 
 @Composable internal fun CraftTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
