@@ -61,6 +61,29 @@ class StudioScreenTest {
     private val state = StudioState(session=session,initialized=true,
         films=listOf(draft,training,reviewed.copy(stage = FilmStage.Finished)))
 
+    @Test fun libraryShowsCaptureDateAndTimeBesideTheRightHandFrame() = ui {
+        val film = jobFilm(CraftJob("j", "PXL_20261225_082347123.mp4", "completed", 1.0, null, null,
+            videos = listOf(HighlightVideo("best_points_reel.mp4", HighlightKind.Reel)),
+            recordingDate = "2026-12-25", recordingTime = "08:23:47"))
+        val frame = Bitmap.createBitmap(160, 90, Bitmap.Config.ARGB_8888)
+        frame.eraseColor(android.graphics.Color.BLUE)
+        setContent {
+            CraftTheme(darkTheme = true) {
+                StudioApp(state.copy(films = listOf(film)), null, StudioActions(thumbnail = { frame }))
+            }
+        }
+        val title = onNodeWithText("2026/12/25 08:23:47", useUnmergedTree = true).assertIsDisplayed()
+        val image = onNodeWithTag("film-thumbnail", useUnmergedTree = true).assertIsDisplayed()
+        val rect = image.fetchSemanticsNode().boundsInRoot
+        assertTrue(title.fetchSemanticsNode().boundsInRoot.right < rect.left)
+        assertEquals(16f / 9f, rect.width / rect.height, 0.04f)
+        val rendered = image.captureToImage().asAndroidBitmap()
+        assertEquals(android.graphics.Color.BLUE, rendered.getPixel(rendered.width / 2, rendered.height / 2))
+        capture("library-timestamp-dark")
+        onNodeWithText(film.libraryTitle).performClick()
+        onNodeWithText("剪輯詳情").assertIsDisplayed()
+    }
+
     @Test fun highlightsAreReachableEvenBeforeTheFirstMatch() = ui {
         setContent { CraftTheme { StudioApp(state.copy(films = emptyList()), null, StudioActions()) } }
         onNodeWithText("比賽精華").performClick()

@@ -213,6 +213,23 @@ input::placeholder { color: var(--muted); }
 .job { min-width: 0; display: grid; gap: 7px; padding-block: 13px; border-bottom: 1px solid var(--line); }
 .job-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .job-title strong { min-width: 0; overflow-wrap: anywhere; }
+.job-heading { display: grid; min-width: 0; gap: 2px; font-variant-numeric: tabular-nums; }
+.job-heading small { color: var(--muted); overflow-wrap: anywhere; }
+.job-title:has(.job-thumbnail) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  row-gap: 4px;
+}
+.job-title:has(.job-thumbnail) .status { justify-self: start; }
+.job-thumbnail {
+  grid-area: 1 / 2 / 3 / 3;
+  width: clamp(80px, 9vw, 96px);
+  height: auto;
+  aspect-ratio: 16 / 9;
+  background: var(--soft);
+  border-radius: 7px;
+}
 .status { flex: 0 0 auto; padding: 3px 7px; border-radius: 4px; background: var(--soft); color: var(--muted); font-size: 12px; font-weight: 650; }
 .status.completed { background: #e6f1e8; color: #26573e; }
 .status:is(.processing,.downloading,.uploading) { background: var(--warning); color: var(--accent-ink); }

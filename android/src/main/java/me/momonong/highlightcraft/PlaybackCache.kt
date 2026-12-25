@@ -37,6 +37,11 @@ internal class PlaybackCache(
     private val downloads = Semaphore(2)
     private val pending = mutableMapOf<PlaybackKey, Transfer>()
 
+    /** Thumbnails may reuse an existing clip, but never start a playback download. */
+    fun cachedFile(key: PlaybackKey): File? = target(key).takeIf {
+        it.isFile && it.length() > 0 && !expired(it)
+    }
+
     suspend fun open(
         key: PlaybackKey,
         onProgress: (Long, Long?) -> Unit = { _, _ -> },

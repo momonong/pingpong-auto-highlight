@@ -108,8 +108,10 @@ import kotlinx.coroutines.delay
                 }
             }
         }
-        Text(film.title, Modifier.semantics { heading() }, fontSize=22.sp, lineHeight=29.sp,
+        val displayTitle = film.libraryTitle
+        Text(displayTitle, Modifier.semantics { heading() }, fontSize=22.sp, lineHeight=29.sp,
             fontWeight=FontWeight.SemiBold)
+        if (film.source != Source.Job && displayTitle != film.title) Subtext(film.title)
         HorizontalDivider(color=c.outlineVariant)
         Row(Modifier.fillMaxWidth(), verticalAlignment=Alignment.CenterVertically) {
             Text(film.status,Modifier.weight(1f),color=if (film.error) c.error else c.onSurface,

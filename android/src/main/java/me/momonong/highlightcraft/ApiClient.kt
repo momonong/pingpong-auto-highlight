@@ -150,7 +150,7 @@ private fun recordedAt(value: String?): Pair<String?, String?> {
     } catch (_: DateTimeException) { null to null }
 }
 
-private fun pixelCapture(name: String?): Pair<String?, String?> {
+internal fun pixelCapture(name: String?): Pair<String?, String?> {
     val match = PIXEL_VIDEO.matchEntire(sourceStem(name)) ?: return null to null
     val (day, time) = match.destructured
     val date = captureDay("${day.take(4)}-${day.substring(4, 6)}-${day.takeLast(2)}")
@@ -351,6 +351,37 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
         cancellation: ApiCancellation? = null,
         onProgress: (Long, Long?) -> Unit = { _, _ -> },
     ) = downloadHighlights(session, jobId, listOf(filename), destination, cancellation, onProgress)
+
+    /** Read one bounded block from a video already listed for this account. Never accept a full 200. */
+    internal fun thumbnailBlock(
+        session: CraftSession, jobId: String, filename: String, start: Long,
+        etag: String?, cancellation: ApiCancellation,
+    ): ThumbnailBlock {
+        require(API_ENTITY_ID.matches(jobId) && PREVIEW_NAME.matches(filename))
+        require(start in 0L..(Long.MAX_VALUE - THUMBNAIL_BLOCK_BYTES))
+        val end = start + THUMBNAIL_BLOCK_BYTES - 1
+        val headers = buildMap {
+            put("Accept", "video/mp4")
+            put("Accept-Encoding", "identity")
+            put("Range", "bytes=$start-$end")
+            if (etag != null) put("If-Range", etag)
+        }
+        return request("/api/jobs/$jobId/files/$filename", 206, session = session, headers = headers,
+            cancellation = cancellation, client = THUMBNAIL_CLIENT) { response ->
+            val range = response.header("Content-Range").orEmpty()
+            val size = range.substringAfterLast('/').toLongOrNull() ?: throw IOException("缺少影片長度。")
+            if (size <= start) throw IOException("影片長度不符。")
+            val last = minOf(end, size - 1)
+            val bytes = last - start + 1
+            val version = response.header("ETag")
+            if (range != "bytes $start-$last/$size" ||
+                response.body.contentLength() != bytes || response.body.contentType()?.type != "video" ||
+                (etag != null && etag != version)) {
+                throw IOException("影片預覽範圍不符。")
+            }
+            ThumbnailBlock(response.body.source().readByteArray(bytes), size, version)
+        }
+    }
 
     internal fun downloadHighlights(
         session: CraftSession,
@@ -766,6 +797,7 @@ class CraftApi(startingBase: String = DEFAULT_BASE, allowLoopbackHttp: Boolean =
             .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
             .build()
         private val REEL_CLIENT = CLIENT.newBuilder().readTimeout(110, TimeUnit.SECONDS).build()
+        private val THUMBNAIL_CLIENT = CLIENT.newBuilder().callTimeout(6, TimeUnit.SECONDS).build()
     }
 }
 

@@ -101,6 +101,16 @@ class BackendJourneyTest {
         assertEquals(source.name, job.filename)
         assertEquals("completed", job.status)
         val reel = requireNotNull(job.previewFilename)
+        val prefix = resumedApi.thumbnailBlock(owner, job.id, reel, 0, null, ApiCancellation())
+        assertEquals(source.length(), prefix.size)
+        assertEquals(THUMBNAIL_BLOCK_BYTES, prefix.data.size)
+        assertEquals("ftyp", String(prefix.data, 4, 4, Charsets.US_ASCII))
+        val tail = resumedApi.thumbnailBlock(owner, job.id, reel, source.length() - 32, prefix.etag, ApiCancellation())
+        assertEquals(32, tail.data.size)
+        val deniedFrame = assertThrows(CraftApiException::class.java) {
+            resumedApi.thumbnailBlock(other, job.id, reel, 0, null, ApiCancellation())
+        }
+        assertEquals(404, deniedFrame.statusCode)
         val preview = File(fixtureFile.parentFile, "verified-reel.mp4")
         resumedApi.downloadPreview(owner, job.id, reel, preview)
         assertTrue(source.readBytes().contentEquals(preview.readBytes()))

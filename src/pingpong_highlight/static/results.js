@@ -415,9 +415,103 @@ async function retryDriveArchive(button) {
 }
 
 function jobDisplayTitle(job) {
-  return job.display_title || (job.recording_time
-    ? t("recording.titleWithTime", { time: job.recording_time })
-    : t("recording.title"));
+  const name = job.display_title || t("recording.title");
+  if (!job.recording_date) return job.recording_time && !job.display_title
+    ? t("recording.titleWithTime", { time: job.recording_time }) : name;
+  const day = job.recording_date.replaceAll("-", "/");
+  return job.recording_time ? `${day} ${job.recording_time}` : `${day} · ${name}`;
+}
+
+// Studio exports fast-start MP4s. Decode a single frame from a bounded prefix,
+// never attach the full video to a collapsed player.
+async function drawJobThumbnail(canvas, signal) {
+  const maxBytes = 512 * 1024;
+  const response = await apiFetch(canvas.dataset.preview, {
+    headers: { Range: `bytes=0-${maxBytes - 1}` }, signal, redirect: "error",
+  });
+  const length = Number(response.headers.get("Content-Length"));
+  if (response.status !== 206 || !(length > 0 && length <= maxBytes) ||
+      !response.headers.get("Content-Range")?.startsWith(`bytes 0-${length - 1}/`) ||
+      !response.headers.get("Content-Type")?.startsWith("video/")) {
+    await response.body?.cancel();
+    throw new Error("Invalid thumbnail range");
+  }
+  const bytes = await response.blob();
+  if (signal.aborted || !canvas.isConnected) return;
+  const video = document.createElement("video");
+  const url = URL.createObjectURL(bytes);
+  video.muted = true;
+  video.playsInline = true;
+  try {
+    const loaded = await new Promise(resolve => {
+      const finish = (event) => {
+        clearTimeout(timer);
+        signal.removeEventListener("abort", finish);
+        resolve(event?.type === "seeked");
+      };
+      const timer = setTimeout(finish, 6000);
+      signal.addEventListener("abort", finish, { once: true });
+      // Chromium can still draw transparent pixels at loadeddata. Wait for the first seek.
+      video.onloadeddata = () => { video.currentTime = 0.001; };
+      video.onseeked = video.onerror = finish;
+      video.src = url;
+    });
+    if (!loaded || signal.aborted || !canvas.isConnected) {
+      canvas.remove();
+      return;
+    }
+    const scale = Math.max(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
+    const w = video.videoWidth * scale, h = video.videoHeight * scale;
+    canvas.getContext("2d").drawImage(video, (canvas.width - w) / 2, (canvas.height - h) / 2, w, h);
+    canvas.dataset.ready = "true";
+  } finally {
+    video.removeAttribute("src");
+    video.load();
+    URL.revokeObjectURL(url);
+  }
+}
+
+let jobThumbnailObserver;
+function observeJobThumbnails() {
+  if (!window.IntersectionObserver) return;
+  if (!jobThumbnailObserver) {
+    const signal = requestController.signal;
+    const waiting = new Set();
+    let active = 0;
+    function pump() {
+      while (active < 2 && waiting.size && !signal.aborted) {
+        const canvas = waiting.values().next().value;
+        waiting.delete(canvas);
+        observer.unobserve(canvas);
+        if (!canvas.isConnected) continue;
+        active++;
+        drawJobThumbnail(canvas, signal).catch(() => {
+          // Keep the normal play and download actions available on preview failure.
+          canvas.remove();
+        }).finally(() => {
+          active--;
+          pump();
+        });
+      }
+    }
+    const observer = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) waiting.add(entry.target);
+        else waiting.delete(entry.target);
+      }
+      pump();
+    });
+    jobThumbnailObserver = observer;
+    signal.addEventListener("abort", () => {
+      observer.disconnect();
+      waiting.clear();
+      jobThumbnailObserver = null;
+    }, { once: true });
+  }
+  for (const canvas of elements.jobList.querySelectorAll(".job-thumbnail:not([data-observed])")) {
+    canvas.dataset.observed = "true";
+    jobThumbnailObserver.observe(canvas);
+  }
 }
 
 function recordingGroupLabel(day) {
@@ -436,7 +530,14 @@ function renderJob(job, { admin = false } = {}) {
   const summary = result?.summary || {};
   const rawPointCount = Number(summary?.point_count ?? summary?.highlight_count ?? 0);
   const pointCount = Number.isFinite(rawPointCount) ? Math.max(0, Math.round(rawPointCount)) : 0;
-  const hasPreview = Array.isArray(result?.files) && result.files.some((file) => file.kind === "reel");
+  const files = Array.isArray(result?.files) ? result.files : [];
+  const reel = files.find((file) => file.kind === "reel");
+  const hasPreview = Boolean(reel);
+  const preview = !admin && job.status === "completed" && (reel || pointResultFiles(files)[0]);
+  const thumbnail = preview?.url && window.IntersectionObserver
+    ? `<canvas class="job-thumbnail" width="192" height="108" aria-hidden="true" data-preview="${escapeHtml(fileAccessUrl(preview.url))}"></canvas>` : "";
+  const caption = job.recording_date && job.recording_time && job.display_title
+    ? `<small>${escapeHtml(job.display_title)}</small>` : "";
   const phase = workflowState(admin ? { ...job, drive_archive: null } : job, hasPreview, pointCount);
   const statusText = phase.current === "archive"
     ? t(phase.failure ? "desktop.archiveFailed" : job.drive_archive.status === "queued"
@@ -464,7 +565,7 @@ function renderJob(job, { admin = false } = {}) {
       ? `<div class="job-progress-meta"><span>${escapeHtml(jobStage(job))}</span><b>${progress}%</b></div><div class="job-progress"><span style="width:${progress}%"></span></div>`
       : "";
   return `<article class="job ${escapeHtml(job.status)}" data-job-id="${escapeHtml(jobId)}" data-workflow-state="${phase.failure ? "failed" : phase.current === "done" ? "ready" : "active"}">
-    <div class="job-title"><strong title="${escapeHtml(title)}">${escapeHtml(title)}</strong><span class="status ${statusClass}">${statusText}</span></div>
+    <div class="job-title"><div class="job-heading"><strong>${escapeHtml(title)}</strong>${caption}</div><span class="status ${statusClass}">${statusText}</span>${thumbnail}</div>
     <div class="job-facts">${workflow}${details ? `<p class="job-detail">${escapeHtml(details)}</p>` : ""}${progressBar}${stats}<div class="job-archive-slot" hidden>${archive}</div></div>
     ${resultPanel}
     ${candidateReview}
@@ -619,4 +720,5 @@ function renderJobs(jobs) {
   expandedResultJobIds.forEach((jobId) => {
     if (!expandableJobIds.has(jobId)) expandedResultJobIds.delete(jobId);
   });
+  observeJobThumbnails();
 }
