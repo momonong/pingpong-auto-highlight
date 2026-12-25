@@ -28,8 +28,12 @@ class PlaybackCacheTest {
             downloads++
             stage.writeText(key.filename)
         }
+        assertNull(cache.cachedFile(reel))
         val first = play(cache, reel)
         assertFalse(first.fromCache)
+        assertEquals(first.file, cache.cachedFile(reel))
+        assertNull(cache.cachedFile(reel.copy(owner = "another-user")))
+        assertNull(cache.cachedFile(reel.copy(revision = "revision-2")))
         val second = play(cache, point)
         assertFalse(second.fromCache)
         val reopened = PlaybackCache(dir, scope)

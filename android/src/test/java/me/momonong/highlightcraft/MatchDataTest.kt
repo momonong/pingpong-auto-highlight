@@ -5,6 +5,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class MatchDataTest {
+    @Test fun libraryUsesRecordingTimestampWithoutChangingNamesForSharingOrUpload() {
+        val job = CraftJob("j", "PXL_20261225_082347123.mp4", "completed", 1.0, null, null,
+            recordingDate = "2026-12-25", recordingTime = "08:23:47", displayTitle = "週五雙打")
+        val row = jobFilm(job)
+        assertEquals("2026/12/25 08:23:47", row.libraryTitle)
+        assertEquals("週五雙打", row.title)
+        assertEquals("週五雙打", row.caption)
+        assertEquals("2026/12/25 · 週五雙打", jobFilm(job.copy(recordingTime = null)).libraryTitle)
+        assertEquals("週五雙打", jobFilm(job.copy(recordingDate = null, recordingTime = null)).libraryTitle)
+        val draft = row.copy(source = Source.Draft, title = job.filename)
+        assertEquals(row.libraryTitle, draft.libraryTitle)
+        assertEquals("PXL_20261225_082347123.mp4", draft.title)
+        assertEquals("決賽.mp4", draft.copy(title = "決賽.mp4").libraryTitle)
+    }
+
     @Test fun recordingDisplayPrefersValidatedCaptureMetadataAndHidesOpaqueNames() {
         val item = JsonParser.parseString(
             """{"filename":"dd7fb7c3cc4a94ee39791b174552234f.mp4","created_at":"2026-12-04T11:22:33Z",

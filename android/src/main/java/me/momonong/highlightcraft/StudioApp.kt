@@ -1,5 +1,6 @@
 package me.momonong.highlightcraft
 
+import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,6 +18,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +59,7 @@ internal data class StudioActions(
     val acknowledge: () -> Unit = {},
     val consumedSuggestion: () -> Unit = {},
     val workspace: () -> Unit = {},
+    val thumbnail: suspend (Film) -> Bitmap? = { null },
     val preview: suspend (Film, HighlightVideo?, (Long, Long?) -> Unit) -> PlaybackMedia = { f, _, _ ->
         PlaybackMedia(requireNotNull(f.file))
     },
@@ -442,10 +445,10 @@ internal data class StudioActions(
                     Surface(onClick={ select(film.key) }, shape=RoundedCornerShape(8.dp),
                         color=if (selected == film.key) c.secondaryContainer else c.surfaceContainerLowest) {
                         Column(Modifier.fillMaxWidth().padding(horizontal=14.dp, vertical=12.dp)) {
-                            Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(10.dp)) {
-                                if (film.file != null) FilmFrame(film.file, Modifier.size(width=54.dp,height=42.dp))
+                            Row(verticalAlignment=Alignment.CenterVertically, horizontalArrangement=Arrangement.spacedBy(12.dp)) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(film.title, maxLines=2, overflow=TextOverflow.Ellipsis, fontWeight=FontWeight.Medium)
+                                    Text(film.libraryTitle, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
                                     Text("${film.status} · ${film.caption}", style=MaterialTheme.typography.bodySmall,
                                         color=if (film.error) c.error else c.onSurfaceVariant)
                                     film.archive?.let { archive ->
@@ -453,7 +456,18 @@ internal data class StudioActions(
                                             color = if (archive.status == CraftArchiveStatus.Failed) c.error else c.onSurfaceVariant)
                                     }
                                 }
-                                Glyph(Mark.Chevron,size=14.dp,ink=c.onSurfaceVariant)
+                                if (film.playable || film.file != null ||
+                                    (film.source == Source.Transfer && film.stage != FilmStage.Finished)) {
+                                    key(state.session, film.key, film.playbackRevision) {
+                                        val thumbnail by produceState<Bitmap?>(null) {
+                                            value = act.thumbnail(film)
+                                        }
+                                        FrameImage(thumbnail, Modifier.width(80.dp).aspectRatio(16f / 9f)
+                                            .testTag("film-thumbnail"))
+                                    }
+                                } else {
+                                    Glyph(Mark.Chevron, size = 14.dp, ink = c.onSurfaceVariant)
+                                }
                             }
                             if (film.fraction != null && film.fraction in 0.00001f..0.99999f) {
                                 Spacer(Modifier.height(10.dp)); Meter(film.fraction)

@@ -1,7 +1,6 @@
 package me.momonong.highlightcraft
 
 import android.graphics.Bitmap
-import android.media.MediaMetadataRetriever
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -122,14 +121,13 @@ internal enum class Mark { Folder, Settings, Back, Cloud, Chevron, Movie, Play, 
     val frame by produceState<Bitmap?>(null, file) {
         value = null
         if (file != null) value = withContext(Dispatchers.IO) {
-            val reader = MediaMetadataRetriever()
-            try {
-                reader.setDataSource(file.absolutePath)
-                reader.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 640, 360)
-            } catch (_: RuntimeException) { null }
-            finally { runCatching { reader.release() } }
+            readFilmFrame(640, 360) { setDataSource(file.absolutePath) }
         }
     }
+    FrameImage(frame, modifier)
+}
+
+@Composable internal fun FrameImage(frame: Bitmap?, modifier: Modifier) {
     Box(modifier.clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceContainer),
         contentAlignment=Alignment.Center) {
         frame?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale=ContentScale.Crop) }

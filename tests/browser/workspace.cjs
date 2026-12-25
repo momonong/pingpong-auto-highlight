@@ -15,11 +15,14 @@ const net = require('node:net');
   let server;
   const errors = [];
   try {
+    const graphics = (await (await browser.newBrowserCDPSession()).send('SystemInfo.getInfo')).gpu;
+    console.log('Renderer', graphics.auxAttributes.glRenderer);
     const maker = await browser.newPage();
     const bytes = await maker.evaluate(async () => {
       const canvas = document.createElement('canvas');
       canvas.width = 320; canvas.height = 180;
       const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#17202b'; ctx.fillRect(0, 0, 320, 180);
       const stream = canvas.captureStream(15);
       const recorder = new MediaRecorder(stream, {mimeType: 'video/mp4'});
       const chunks = [];
@@ -128,6 +131,17 @@ const net = require('node:net');
     const jobs = (await (await context.request.get(`${url}/api/jobs?scope=mine`)).json()).jobs;
     assert.equal(jobs.length, 1); assert.equal(jobs[0].upload_id, originalUploadId);
     const card = page.locator('#jobList .job').first();
+    await card.locator('.job-title').scrollIntoViewIfNeeded();
+    const thumbnail = card.locator('canvas.job-thumbnail[data-ready="true"]');
+    await thumbnail.waitFor();
+    await page.screenshot({path: path.join(dir, 'thumbnail.png')});
+    const frame = await thumbnail.evaluate(canvas => {
+      const pixel = canvas.getContext('2d').getImageData(96, 54, 1, 1).data;
+      return { pixel: [...pixel], left: canvas.getBoundingClientRect().left,
+        titleRight: canvas.closest('.job-title').querySelector('strong').getBoundingClientRect().right };
+    });
+    assert(frame.pixel[3] === 255 && frame.pixel[2] > 12, JSON.stringify(frame));
+    assert(frame.left > frame.titleRight, JSON.stringify(frame));
     assert.equal(await card.locator('source').getAttribute('src'), null);
     assert.equal(await card.locator('[data-job-action="delete"]').isVisible(), false);
     const downloadEvent = page.waitForEvent('download');
@@ -181,7 +195,9 @@ const net = require('node:net');
     assert.match(await recordingGroups.first().locator('h4').innerText(), /2026年12月2日/);
     assert.equal(await recordingGroups.last().locator('h4').innerText(), '錄影日期未知');
     assert.deepEqual(await page.locator('#jobList .job-title strong').allTextContents(),
-      ['比賽錄影 09:11:00', '比賽錄影 07:49:45', 'sample']);
+      ['2026/12/02 09:11:00', '2026/11/28 07:49:45', 'sample']);
+    await recordingGroups.first().locator('.job-title').scrollIntoViewIfNeeded();
+    await recordingGroups.first().locator('.job-thumbnail[data-ready="true"]').waitFor();
     for (const group of await recordingGroups.all()) {
       assert.equal(await group.locator('.result-panel').count(), 1);
       assert.equal(await group.locator('.candidate-review').count(), 1);
@@ -328,6 +344,9 @@ const net = require('node:net');
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`${url}/`);
     await page.locator('#appShell').waitFor({state: 'visible'});
+    await page.locator('#jobList .job-title').first().scrollIntoViewIfNeeded();
+    await page.locator('#jobList .job-thumbnail[data-ready="true"]').first().waitFor();
+    await page.evaluate(() => scrollTo(0, 0));
     assert.equal(await page.locator('#serviceStatus').isVisible(), true);
     assert.equal(await page.locator('[data-view="annotations"]').isVisible(), false);
     assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

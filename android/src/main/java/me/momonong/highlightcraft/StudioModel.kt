@@ -1,12 +1,15 @@
 package me.momonong.highlightcraft
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.security.keystore.KeyPermanentlyInvalidatedException
+import android.util.LruCache
 import java.security.Signature
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
+import java.io.IOException
 import java.text.DecimalFormat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -19,7 +22,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 internal enum class Source { Draft, Transfer, Drive, Job, Cloud }
@@ -54,7 +59,16 @@ internal data class Film(
     val technical: MatchTechnicalData? = null,
     val recordingDate: String? = null,
     val playbackRevision: String? = null,
+    val recordingTime: String? = null,
 )
+
+/** Keep camera wall time, including its original calendar day, separate from filenames used for I/O. */
+internal val Film.libraryTitle: String
+    get() {
+        val (date, time) = if (source == Source.Job) recordingDate to recordingTime else pixelCapture(title)
+        val day = date?.replace('-', '/') ?: return title
+        return if (time != null) "$day $time" else "$day · $title"
+    }
 
 internal data class StudioState(
     val session: CraftSession? = null,
@@ -149,7 +163,7 @@ internal fun transferFilm(t: TransferItem, cloud: Boolean, progress: UploadProgr
             TransferStatus.CREATE_UNCERTAIN, TransferStatus.DISCARD_PENDING))
 }
 
-private fun jobFilm(j: CraftJob): Film {
+internal fun jobFilm(j: CraftJob): Film {
     val status = when (j.status) {
         "completed" -> "剪輯完成"
         "failed" -> "剪輯待處理"
@@ -164,7 +178,8 @@ private fun jobFilm(j: CraftJob): Film {
         else -> FilmStage.Working
     }
     val title = j.displayTitle ?: j.recordingTime?.let { "比賽錄影 $it" } ?: "比賽錄影"
-    return Film("job/${j.id}", j.id, title, Source.Job, status, "HighlightCraft 剪輯",
+    val caption = j.displayTitle?.takeIf { j.recordingDate != null && j.recordingTime != null } ?: "HighlightCraft 剪輯"
+    return Film("job/${j.id}", j.id, title, Source.Job, status, caption,
         j.error?.takeIf { it.isNotBlank() } ?: when (j.status) {
             "completed" -> "成品已備妥。"
             "queued" -> "原片已送達，正在等候主機處理。"
@@ -172,7 +187,8 @@ private fun jobFilm(j: CraftJob): Film {
         }, j.progress.toFloat().coerceIn(0f, 1f), action = Action.Workspace, error = j.status == "failed",
         playable = j.previewFilename != null, stage = stage, archive = j.driveArchive,
         archiveUploadId = j.uploadId, highlights = j.videos.filter { it.kind != HighlightKind.Other },
-        technical = j.technical, recordingDate = j.recordingDate, playbackRevision = j.mediaRevision)
+        technical = j.technical, recordingDate = j.recordingDate, recordingTime = j.recordingTime,
+        playbackRevision = j.mediaRevision)
 }
 
 private fun driveFilm(d: CraftImport): Film {
@@ -212,6 +228,8 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
     private var jobs = emptyList<CraftJob>()
     private var loadedJobPages = 1
     private val playbackCache = PlaybackCache(File(app.cacheDir, "playback"), viewModelScope)
+    private val thumbnailSlots = Semaphore(2)
+    private val thumbnails = LruCache<PlaybackKey, Bitmap>(32)
     private var drive = emptyList<CraftImport>()
     private var originals = emptyList<PCloudFile>()
     private var sync: Job? = null
@@ -582,6 +600,7 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
     private suspend fun clearJobHistory() {
         loadedJobPages = 1
         jobs = emptyList()
+        thumbnails.evictAll()
         playbackCache.clear()
     }
 
@@ -699,6 +718,52 @@ internal class StudioModel(private val app: Application, private val cloudApi: P
             request.invokeOnCancellation { cancellation.cancel() }
             request.resumeWith(runCatching { block(cancellation) })
         }
+    }
+
+    suspend fun thumbnail(film: Film): Bitmap? = thumbnailSlots.withPermit {
+        loadThumbnail(film)
+    }
+
+    private suspend fun loadThumbnail(film: Film): Bitmap? {
+        val session = state.value.session
+        val owner = session?.owner().orEmpty()
+        val localKey = PlaybackKey(owner, film.id, "source", null)
+        val key = when (film.source) {
+            Source.Draft -> localKey.takeIf { drafts.any { it.id == film.id } }
+            Source.Transfer -> localKey.takeIf { local.any { it.id == film.id } }
+            Source.Job -> {
+                if (session == null || session.cloud != null || session.expiresAt <= System.currentTimeMillis()) return null
+                val job = jobs.firstOrNull { it.id == film.id && it.mediaRevision == film.playbackRevision } ?: return null
+                val name = job.previewFilename ?: return null
+                // Reuse a frame from this phone even after a successful transfer releases its original.
+                local.firstOrNull { it.jobId == job.id }?.let {
+                    thumbnails.get(localKey.copy(job = it.id))?.let { frame -> return frame }
+                }
+                PlaybackKey(owner, job.id, name, job.mediaRevision)
+            }
+            else -> null
+        } ?: return null
+        thumbnails.get(key)?.let { return it }
+        val frame = try {
+            mediaRequest { cancellation ->
+                when (film.source) {
+                    Source.Draft -> film.file?.libraryFrame()
+                    Source.Transfer -> transfers.source(film.id).libraryFrame()
+                    else -> {
+                        val viewer = requireNotNull(session)
+                        val api = CraftApi(viewer.base)
+                        playbackCache.cachedFile(key)?.libraryFrame() ?: ThumbnailSource { start, etag ->
+                            api.thumbnailBlock(viewer, key.job, key.filename, start, etag, cancellation)
+                        }.use { source -> readFilmFrame(256, 144) { setDataSource(source) } }
+                    }
+                }
+            }
+        } catch (_: IOException) {
+            null // A failed thumbnail request does not affect the transfer or playback controls.
+        }
+        if (state.value.session !== session || frame == null) return null
+        thumbnails.put(key, frame)
+        return frame
     }
 
     suspend fun preview(film: Film, video: HighlightVideo?, progress: (Long, Long?) -> Unit): PlaybackMedia {
