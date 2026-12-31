@@ -13,7 +13,7 @@ import anyio
 from pydantic import BaseModel, ConfigDict, Field
 
 from pingpong_highlight.config import DEFAULT_CLIP_POST_ROLL_SECONDS, DEFAULT_CLIP_PRE_ROLL_SECONDS
-from pingpong_highlight.db import JobRecord, StateConflict
+from pingpong_highlight.db import CutChange, JobRecord, StateConflict
 from pingpong_highlight.pipeline.media import build_selected_reel, export_clip, probe_media
 
 MIN_MS = 300
@@ -127,13 +127,14 @@ def check_version(sheet: Sheet, version: Revision) -> None:
         raise StateConflict("Review changed")
 
 
-def apply_edit(sheet: Sheet, edit: Edit) -> None:
+def apply_edit(sheet: Sheet, edit: Edit) -> CutChange:
     check_version(sheet, edit)
     a, b = edit.start_ms, edit.end_ms
     if b > sheet["duration_ms"] or not MIN_MS <= b - a <= MAX_MS:
         raise ValueError("Cut outside the recording or duration limits")
     rows = sheet["clips"]
     if edit.id is None:
+        before = None
         number = len(rows) + 1
         row = dict(
             id=f"m{number}",
@@ -154,7 +155,9 @@ def apply_edit(sheet: Sheet, edit: Edit) -> None:
         row = next((r for r in rows if r["id"] == edit.id), None)
         if row is None:
             raise ValueError("Unknown candidate")
+        before = (row["decision"], row["start_ms"], row["end_ms"])
     row.update(start_ms=a, end_ms=b, decision=edit.decision)
+    return CutChange(edit.revision, row["id"], before, (edit.decision, a, b))
 
 
 def picks(sheet: Sheet) -> list[dict]:

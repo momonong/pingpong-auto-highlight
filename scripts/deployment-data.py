@@ -144,13 +144,17 @@ def inventory(root, source_root):
         if p.name == 'state.sqlite3':
             known = {'users', 'sessions', 'uploads', 'jobs', 'drive_imports', 'drive_archives',
                      'annotations', 'cleanup_queue', 'local_batch_publications', 'phone_keys',
-                     'garmin_devices', 'garmin_markers', 'cut_reviews'}
+                     'garmin_devices', 'garmin_markers', 'cut_reviews', 'cut_review_history'}
             for table, columns in (
                 ('local_batch_publications', {'source_key', 'user_id', 'job_id'}),
                 ('phone_keys', {'public_key', 'user_id', 'created_at'}),
                 ('garmin_devices', {'token_hash', 'code', 'expires_at', 'user_id'}),
                 ('garmin_markers', {'user_id', 'occurred_at', 'received_at'}),
                 ('cut_reviews', {'job_id', 'generation', 'revision', 'sheet_json', 'updated_at'}),
+                ('cut_review_history', {'job_id', 'generation', 'revision', 'clip_id',
+                                        'before_decision', 'before_start_ms', 'before_end_ms',
+                                        'after_decision', 'after_start_ms', 'after_end_ms',
+                                        'saved_at'}),
             ):
                 if table in tables and {r['name'] for r in c.execute(
                         f'pragma table_info({table})')} != columns:

@@ -33,7 +33,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.requests import ClientDisconnect
 from starlette.types import Receive, Scope, Send
 
-from pingpong_highlight import cuts
+from pingpong_highlight import __version__, cuts
 from pingpong_highlight.auth import (
     generate_session_token,
     hash_password,
@@ -821,7 +821,7 @@ def create_app(
 
     app = FastAPI(
         title="Ping-Pong Auto Highlight",
-        version="1.11.0",
+        version=__version__,
         lifespan=lifespan,
         root_path=settings.root_path,
         docs_url=None,

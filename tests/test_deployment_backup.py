@@ -126,7 +126,7 @@ def test_restore_accepts_current_schema_and_still_rejects_unknown_tables(tmp_pat
             assert result.returncode == 0
             tables = report["databases"]["state.sqlite3"]["tables"]
             assert {"phone_keys", "local_batch_publications", "garmin_devices",
-                    "garmin_markers", "cut_reviews"} <= tables.keys()
+                    "garmin_markers", "cut_reviews", "cut_review_history"} <= tables.keys()
         else:
             assert result.returncode != 0
             assert report["incompatible_paths_or_schema"] == [

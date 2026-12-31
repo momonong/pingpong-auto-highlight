@@ -154,6 +154,16 @@ class AnnotationRecord:
     updated_at: str
 
 
+@dataclass(frozen=True, slots=True)
+class CutChange:
+    """One edit against a checked revision, with (decision, start_ms, end_ms) states."""
+
+    base_revision: int
+    clip_id: str
+    before: tuple[str, int, int] | None
+    after: tuple[str, int, int]
+
+
 class StateConflict(RuntimeError):
     pass
 
@@ -271,6 +281,23 @@ class Database:
                     updated_at TEXT NOT NULL,
                     PRIMARY KEY (job_id, generation)
                 );
+
+                CREATE TABLE IF NOT EXISTS cut_review_history (
+                    job_id TEXT NOT NULL,
+                    generation TEXT NOT NULL,
+                    revision INTEGER NOT NULL,
+                    clip_id TEXT NOT NULL,
+                    before_decision TEXT,
+                    before_start_ms INTEGER,
+                    before_end_ms INTEGER,
+                    after_decision TEXT NOT NULL,
+                    after_start_ms INTEGER NOT NULL,
+                    after_end_ms INTEGER NOT NULL,
+                    saved_at TEXT NOT NULL,
+                    PRIMARY KEY (job_id, generation, revision),
+                    FOREIGN KEY (job_id, generation)
+                        REFERENCES cut_reviews(job_id, generation) ON DELETE CASCADE
+                ) WITHOUT ROWID;
 
                 -- Keep the owner's publication reference after a normal job deletion.
                 CREATE TABLE IF NOT EXISTS local_batch_publications (
@@ -1923,10 +1950,35 @@ class Database:
             ).fetchone()
         return json.loads(row[0]) if row else None
 
+    def cut_review_history(self, job_id: str, generation: str) -> list[dict[str, Any]]:
+        """Only recorded saves, in commit order. Old snapshots may have no history."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """SELECT revision, clip_id, before_decision, before_start_ms, before_end_ms,
+                          after_decision, after_start_ms, after_end_ms, saved_at
+                   FROM cut_review_history
+                   WHERE job_id = ? AND generation = ? ORDER BY revision""",
+                (job_id, generation),
+            )
+            history = [dict(row) for row in rows]
+        for event in history:
+            event["withdrawn"] = (
+                event["before_decision"] in ("keep", "reject")
+                and event["after_decision"] == "pending"
+            )
+        return history
+
     def save_cut_review(
-        self, job: JobRecord, sheet: dict[str, Any], *, render: bool = False
+        self,
+        job: JobRecord,
+        sheet: dict[str, Any],
+        *,
+        change: CutChange | None = None,
+        render: bool = False,
     ) -> None:
         """Commit one edit or freeze precisely the reviewed revision for the existing worker."""
+        if render and change is not None:
+            raise ValueError("Rendering cannot include edits")
         timestamp = _now()
         with self._lock, self._connect() as connection:
             connection.execute("BEGIN IMMEDIATE")
@@ -1953,16 +2005,29 @@ class Database:
                     "UPDATE uploads SET status = 'queued', updated_at = ? WHERE job_id = ?",
                     (timestamp, job.id),
                 )
+                return
+            elif change is None:
+                raise ValueError("Saving requires a cut change")
             else:
-                sheet["revision"] += 1
-                sheet["updated_at"] = timestamp
+                if change.base_revision != sheet["revision"]:
+                    raise StateConflict("Review changed")
+                saved = sheet | {"revision": sheet["revision"] + 1, "updated_at": timestamp}
                 connection.execute(
                     """INSERT INTO cut_reviews VALUES (?, ?, ?, ?, ?)
                         ON CONFLICT(job_id, generation) DO UPDATE SET
                         revision=excluded.revision, sheet_json=excluded.sheet_json,
                         updated_at=excluded.updated_at""",
-                    (job.id, sheet["generation"], sheet["revision"],
-                     json.dumps(sheet, ensure_ascii=False), timestamp),
+                    (job.id, saved["generation"], saved["revision"],
+                     json.dumps(saved, ensure_ascii=False), timestamp),
+                )
+                connection.execute(
+                    """INSERT INTO cut_review_history (
+                           job_id, generation, revision, clip_id,
+                           before_decision, before_start_ms, before_end_ms,
+                           after_decision, after_start_ms, after_end_ms, saved_at
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (job.id, saved["generation"], saved["revision"], change.clip_id,
+                     *(change.before or (None, None, None)), *change.after, timestamp),
                 )
                 if job.cut_plan:
                     connection.execute(
@@ -1974,6 +2039,9 @@ class Database:
                         "UPDATE uploads SET status='completed', updated_at=? WHERE job_id=?",
                         (timestamp, job.id),
                     )
+
+        # Publish the new version to the caller only after both writes commit.
+        sheet.update(saved)
 
     def retry_job(
         self,

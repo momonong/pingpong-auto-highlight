@@ -1345,7 +1345,7 @@ wheels = [
 
 [[package]]
 name = "pingpong-auto-highlight"
-version = "1.11.0"
+version = "1.11.1"
 source = { editable = "." }
 dependencies = [
     { name = "av" },
