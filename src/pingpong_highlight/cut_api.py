@@ -73,8 +73,8 @@ def install(app, settings, job_and_upload, slots):
         job, _ = context(job_id, user)
         sheet = read_sheet(job)
         try:
-            cuts.apply_edit(sheet, edit)
-            database.save_cut_review(job, sheet)
+            change = cuts.apply_edit(sheet, edit)
+            database.save_cut_review(job, sheet, change=change)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         except StateConflict as exc:
